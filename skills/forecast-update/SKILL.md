@@ -1,6 +1,6 @@
 ---
 name: "forecast-update"
-description: "Produce a forecast update as an HTML dashboard on whatever cadence the user runs — weekly, monthly, quarterly, or annual. Builds only the tracks the user actually runs: new business always, renewals and partners only when those modules are enabled, kept as separate lines under each company and personal goal since the work is not comparable. Shows progress since the last forecast of the same cadence, tracks renewal coverage toward 100% where relevant, and ranks new-business deals by engagement from Heating to Cooling with a summary and next step. Use whenever the user asks for a forecast, forecast update, forecast call prep, commit and upside, gap to quota, coverage, how they are pacing against their number, or which deals are heating up or going quiet."
+description: "Produce a forecast update as an HTML dashboard on any cadence — weekly, monthly, quarterly, or annual. Builds only the tracks the user runs: new business always, renewals and partners when those modules are enabled, kept as separate lines under each company and personal goal. Shows progress since the last forecast of the same cadence, renewal coverage toward 100%, new-business deals ranked by engagement from Heating to Cooling, and optionally a numbers-only reference layout with in-quarter deal tables split by a CRM segment such as region or division. Use whenever the user asks for a forecast, forecast update, forecast call prep, commit and upside, gap to quota, coverage, how they are pacing against their number, which deals are heating up or going quiet, or wants the forecast page changed — numbers only, no by-rep section, deal tables by region or division."
 ---
 
 # Forecast Update
@@ -55,7 +55,20 @@ forecast" means something only to whoever ran it.
    and must not be presented as the same one. A folder with no `find_scripts.py` predates this
    release — run `update-system`.
 2. Read `$S/../CONVENTIONS.md`.
-3. Read `00-Config/config.md` for `scope`, fiscal calendar, and forecast cadence.
+3. Read `00-Config/config.md` for `scope`, fiscal calendar, forecast cadence, and the page keys:
+
+   | Key | Values | Default |
+   |---|---|---|
+   | `forecast_layout` | `full` · `numbers_only` | `full` |
+   | `forecast_by_rep` | `cards` · `notes_only` | `cards` |
+   | `forecast_segment_tables` | `true` · `false` | `false` |
+   | `forecast_segment_window` | `quarter` · `month` · `period` | `quarter` |
+   | `forecast_exclude_stages` | `none`, or stages kept out of every figure | `none` |
+
+   A missing key means its default; `python3 "$S/forecast_payload.py" --check-config <project>`
+   says which are missing and refuses a value it does not know. **These keys decide the page, not
+   prose.** A folder whose config says in a paragraph that the page is numbers only, but whose
+   `forecast_layout:` reads `full`, gets the full page — tell the user, and offer to set the key.
 4. **Read `00-Config/enabled-modules.md`.** This decides which tracks the forecast has — see below.
 5. Read `.sales-system/crm-profile/field-map.json` — `amount_field` and any caveat on it, the
    forecast-category mapping, activity query bounds.
@@ -127,7 +140,20 @@ records affected in the snapshot `notes`, and tell the user what is waiting on a
 check could not run at all, say so to the user and record it in `notes` — and do not present the
 numbers as verified. Silence reads as confirmation.
 
-Snapshots live in `09-Briefs/Forecast/snapshots`; dashboards in `09-Briefs/Forecast/`.
+7a. **Bring the segment tags up to date** where `forecast_segment_tables: true`. The tag rides
+   along in the same `--sync-query` pull without being compared; write it from that snapshot:
+
+```bash
+python3 "$S/crm_sync.py" --fill <project> --registry opportunities --json-file snapshot.json
+```
+
+   `--fill` writes the tag column only, on rows that already exist, and never clears a local tag
+   with a blank — so it is safe unattended, where `--refresh` is not (CONVENTIONS §7).
+
+Snapshots live in **`09-Briefs/Forecast/snapshots`** — `.csv` or `.xlsx` by the folder's storage
+format — and dashboards in `09-Briefs/Forecast/`. That is the only name. A prompt that says
+`forecast-snapshots.xlsx` predates it: `csvguard` points any command at the right file and
+`--check-all` renames a lone old one, but fix the prompt when you see it.
 
 ---
 
@@ -224,6 +250,13 @@ figure, gap and coverage ratio on this dashboard is built from the converted col
 narrative, not silently in the denominator. Goal attainment compares against `converted_target`
 for the same reason.
 
+**Never total from an ungrouped CRM aggregate.** In a multi-currency org `SUM(Amount)` converts
+each record at the CRM's own static rates before adding — a £95,115 deal came back as 118,893.75 —
+so adding that figure to folder-converted totals mixes two rate sets without a trace on the page.
+Select the records and let `fx.py --convert` work, or `GROUP BY` currency and convert each native
+subtotal at the folder's rates (CONVENTIONS §8a). The same goes for closed-won figures pulled for
+goal attainment.
+
 Put the currency picture in the payload so the dashboard can state it: `base_currency`,
 `currency_mix` as `{"USD": 12, "EUR": 3}` counted across the records in scope, `rates_as_of` from
 the newest `effective_from` in `00-Config/fx-rates`, and `unconverted_records`. A converted total
@@ -296,10 +329,71 @@ sell-through discounted more heavily than direct. Say plainly that you're discou
 
 ## Step 6: Assemble and render
 
+**Build the payload with the generator, not by hand.** Every total, goal bar, the engagement table,
+the renewal bar, per-owner figures, the segment tables and the snapshot row come out of the folder
+the same way every week:
+
 ```bash
+python3 "$S/forecast_payload.py" --build <project> --out payload.json \
+    --artifact 09-Briefs/Forecast/YYYY-MM-DD-<cadence>-forecast.html
+# full layout only: write judgement.json, then rebuild with --merge judgement.json
 python3 "$S/forecast_dashboard.py" \
-  --render <payload.json> --out 09-Briefs/Forecast/YYYY-MM-DD-<cadence>-forecast.html
+  --render payload.json --out 09-Briefs/Forecast/YYYY-MM-DD-<cadence>-forecast.html
 ```
+
+`--build` prints a report for you — unconverted records, deals with no segment tag, owner
+changes since the last forecast of this cadence, renewal lines excluded, the by-owner line — and
+none of it reaches the page. **Read it before you render.** It exits 1 when something in it needs
+a human.
+
+What is left to you is judgement, and it goes in through `--merge judgement.json`:
+`headline`, `alerts`, `period_narrative`, `track_narratives` (keyed by track),
+`goal_notes` (keyed by goal label), `deal_summaries` (keyed by account or CRM id — richer, dated
+"where it stands" than the record's own fields), `renewal_at_risk`, `renewal_closed_since`,
+`renewal_note`. Numbers do not go in through `--merge`; the one exception is `overrides`, a dotted
+path to a value you are correcting by hand, which the report lists so a typed figure never passes
+as a computed one. If the generator's arithmetic is wrong, say so to the user rather than
+overriding it quietly.
+
+### The two layouts
+
+`forecast_layout: full` prints everything above: alerts, narratives, the currency band, the
+renewal at-risk and resolved lists.
+
+`forecast_layout: numbers_only` makes the page a **reference sheet for the call** — header with a
+one-line numeric headline, headline cards, goal bars with their figures ("Gap $2,376,465 · 37 days
+left"), the renewal coverage bar, stat cards and the deal tables. Nothing else, even if the
+payload carries it: the renderer skips alerts, every narrative, goal prose notes, the renewal note
+and lists, and the currency band. On a live call people scan for a figure or a deal, and
+paragraphs push the tables below the fold.
+
+The commentary still gets written — which deals are not real, what moved and why. **In
+numbers_only it goes to the user in chat and into the snapshot `notes`**, not into the payload.
+Skip `--merge` for prose; it would never print.
+
+Whichever layout, the footer states the currency and what was converted. Dropping the band never
+drops the disclosure.
+
+### By owner
+
+In a `team` scope the generator computes open pipeline per owner every run and puts it in the
+period's `by_rep` key. `forecast_by_rep: cards` prints it as a row of cards; `notes_only` keeps it
+off the page. **Either way the by-owner line goes into the snapshot `notes`** — the next forecast
+and any 1:1 prep read it from there. Owner still shows per deal in the tables.
+
+On a team call a row of per-person totals turns a pipeline review into a leaderboard, and often a
+misleading one: a CSM carrying one large renewal outranks an AE with a full book. That is the
+user's call to make, which is why it is a key.
+
+### Owner changes
+
+The generator records each run's owner per deal in `.sales-system/cache/forecast-state-*.json`
+and compares against the last run of the same cadence; the report lists every change. **Do not
+rely on CRM field history for this.** Whether ownership changes are tracked at all is an org
+setting, and a field-history query that returns nothing is indistinguishable from a week in which
+nothing moved — on 23 November one did, while two owners had changed. Report owner changes to the
+user and in `notes`; a by-owner comparison computed over stale owners is wrong in exactly the way
+nobody checks.
 
 `headline_cards` takes a dict keyed by track — pass one key for a single-track forecast. Each period
 takes a `tracks` list; the renewal track carries `renewal_tracker`. Sections nest by horizon, and
@@ -314,9 +408,14 @@ against `$1,165,674` is one number that reads as two. Deal entries may still car
 rendered.
 
 **Promote material quarter or annual movement to the alerts at the top**, naming which track moved.
-Someone reading a weekly won't scroll to the annual section.
+Someone reading a weekly won't scroll to the annual section. In a numbers_only folder there are no
+alerts on the page; the same movement leads what you tell the user in chat.
 
 ### The deal table — new business only
+
+This is the **engagement ranking**, and it is new business only because a ranking has to compare
+like with like. It is not a rule that renewals stay off the page — the segment tables below list
+them.
 
 Ranked Heating → Cooling, identified by account name, with two written columns. Both are tightly
 constrained, because this table is where a forecast most easily turns into an agent telling a sales
@@ -338,7 +437,39 @@ Let the numbers carry it.
 Filter renewals out. If a renewal needs deal-level attention it belongs in the at-risk list with a
 reason, not in an engagement ranking built for a different motion.
 
+### Segment tables — where `forecast_segment_tables: true`
+
+One table per value of the CRM's segment tag (`segment_field` in `crm-profile/field-map.json`), each
+an **inventory** of the open deals closing in the window `forecast_segment_window:` names —
+`quarter` (the current fiscal quarter, the usual one), `month`, or `period` (the fiscal year).
+**Every type is in it**: new business, renewals, expansion. A regional or sector lead runs their part
+of the call from their own list, and the renewals in their region are part of their quarter. An open
+deal whose close date has already passed stays in, with the date in red — it is still owed.
+
+Columns: account, type, owner, stage with forecast category beneath, close date, converted amount
+with the original currency beneath where it differs, close-date pushes, the next step verbatim, and
+a total row. No ranking, no trend, no "where it stands": it is a list, not a judgement. Rows run
+most advanced stage first, then by amount. Labels come from `segment_labels`, order from
+`segment_order`; deals with no tag are listed under **Untagged** rather than dropped, and named to
+the user.
+
+**Use the tag as recorded. Do not reclassify by geography or by name.** The split has to match the
+CRM's own reports. If a UK ministry is tagged US Public Sector, it is listed under Public Sector;
+point the odd tag out to the user in chat, and leave fixing it to whoever owns the account record.
+
 ## Step 7: Record the snapshot
+
+```bash
+python3 "$S/forecast_payload.py" --snapshot-row payload.json      # prints the row as JSON
+python3 "$S/csvguard.py" --append <project>/09-Briefs/Forecast/snapshots.csv --json '<row>'
+```
+
+The row arrives with totals, renewal figures, counts, `artifact_path`, a headline and `notes`
+already holding the by-owner line, owner changes, exclusions, unconverted and untagged records.
+**Add your own commentary to `notes` before appending** — in a numbers_only folder that is where the
+judgement that left the page lives — along with drift waiting on a decision and anything the next
+run must not undo. Activity counts (meetings held, quotes sent, stage moves) are not computed by the
+generator; fill them where you counted them.
 
 Write the row to `09-Briefs/Forecast/snapshots` — position by track, activity counts, renewal figures
 where applicable, headline, `artifact_path`. This lets the next forecast say what changed and makes

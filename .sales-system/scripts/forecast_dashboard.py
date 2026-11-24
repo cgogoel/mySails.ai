@@ -12,6 +12,20 @@ the top, because that's the thing someone would otherwise miss while reading a w
 Colours come from .sales-system/brand.json, same as the spreadsheets, so the whole
 system looks like one thing.
 
+Two layouts, chosen per project and carried in the payload as `layout`:
+
+  full          everything in the payload: alerts, narratives, the renewal lists, the
+                currency band. The default, and what every payload without the key gets.
+  numbers_only  a reference sheet for a forecast call: header, headline, cards, goal bars
+                with their figures, the renewal coverage bar, stat cards and deal tables.
+                Alerts, every narrative, goal prose notes, the renewal note / at-risk /
+                resolved lists and the currency band are skipped even when the payload
+                carries them — the commentary still gets written, it just goes to the
+                person who owns the forecast rather than onto the page the team reads.
+
+Whichever layout, the footer states the currency. Removing the band must never remove
+the disclosure.
+
 Usage:
   forecast_dashboard.py --render <payload.json> --out <file.html>
 
@@ -96,7 +110,7 @@ def currency_band(p, pal):
     if unconv:
         warn = (f'<div style="margin-top:6px;color:#A32C22;font-weight:600">'
                 f'{unconv} record(s) could not be converted and are missing from every '
-                f'total below — run <code>fx.py --check</code>.</div>')
+                f'total below.</div>')
     return (f'<div style="background:#fff;border:1px solid #{pal["rule"]};border-radius:8px;'
             f'padding:9px 14px;margin-bottom:16px;font-size:11.5px;color:#5A626C;'
             f'line-height:1.5">{" · ".join(bits)}.{warn}</div>')
@@ -111,6 +125,77 @@ def pct(v):
 
 def esc(s):
     return html.escape(str(s if s is not None else ""))
+
+
+LAYOUTS = ("full", "numbers_only")
+
+
+def layout_of(p):
+    """`full` unless the payload says otherwise. An unrecognised value is an error rather
+    than a silent fall back to `full`: the whole point of `numbers_only` is that prose
+    does not reach the page, and a typo that quietly printed it would defeat that on the
+    one run nobody was checking."""
+    v = str(p.get("layout") or "full").strip().lower().replace("-", "_")
+    if v not in LAYOUTS:
+        raise SystemExit(f"error: layout {p.get('layout')!r} is not one of "
+                         f"{', '.join(LAYOUTS)}")
+    return v
+
+
+def currency_line(p):
+    """One line for the footer saying what currency the page is in and what was converted
+    to get there. It is built here, independently of the band, so that a layout or a
+    payload that drops the band still discloses the conversion — a converted total that
+    does not say it is converted cannot be told from one that never was."""
+    if p.get("currency_note"):
+        return esc(p["currency_note"])
+    mix = p.get("currency_mix") or {}
+    unconv = int(p.get("unconverted_records") or 0)
+    if not _BASE:
+        return "reporting currency not recorded"
+    foreign = sorted(k.upper() for k in mix if k.upper() != _BASE and k != "(blank)")
+    out = f"all amounts in {esc(_BASE)}"
+    if foreign:
+        names = (", ".join(foreign[:-1]) + " and " + foreign[-1]) if len(foreign) > 1 \
+            else foreign[0]
+        asof = esc(p.get("rates_as_of", ""))
+        out += f"; {esc(names)} converted" + (f" at rates dated {asof}" if asof else "")
+    if unconv:
+        out += (f"; {unconv} record(s) could not be converted and are in no total")
+    return out
+
+
+def figures_line(items):
+    """A run of labelled figures — 'Gap $2,376,465 · coverage 2.68x'.
+
+    Same contract as a card: a numeric value is money and is formatted here, a string is
+    printed as written. It exists so a payload can put figures beside a goal bar or a
+    table heading without pre-formatting currency, which is the one thing a payload must
+    never do. An item is {"label": "Gap", "value": 2376465} or, where the words follow
+    the number, {"value": 2376465, "suffix": "total"}; a figure against a target is
+    {"label": "Won", "value": 3250535, "of": 5627000, "suffix": "(58%)"}."""
+    parts = []
+    for it in items or []:
+        if isinstance(it, str):
+            parts.append(esc(it))
+            continue
+        bits = [esc(it.get("label", "")), card_value(it.get("value", ""))]
+        if it.get("of") not in (None, ""):
+            bits += ["of", card_value(it["of"])]
+        bits.append(esc(it.get("suffix", "")))
+        parts.append(" ".join(b for b in bits if b))
+    return " · ".join(parts)
+
+
+def show_date(v):
+    """An ISO date printed the way it is said — 24 Dec 2026. Anything else is already
+    written for the page and passes through."""
+    import datetime
+    try:
+        d = datetime.date.fromisoformat(str(v)[:10])
+    except (TypeError, ValueError):
+        return esc(v)
+    return f"{d.day} {d.strftime('%b')} {d.year}"
 
 
 def bar(attained, target, pal, height=10):
@@ -161,7 +246,34 @@ def card(label, value, sub="", tone="neutral", pal=None):
       <div style="font-size:11.5px;color:#7A828C;margin-top:5px">{esc(sub)}</div></div>"""
 
 
-def goal_block(g, pal):
+def goal_gap(g):
+    """The one figure every goal bar can state without anyone writing it."""
+    try:
+        gap = float(g.get("target")) - float(g.get("attained") or 0)
+    except (TypeError, ValueError):
+        return []
+    if gap > 0:
+        return [{"label": "Gap", "value": gap}]
+    return [{"label": "Target met, over by", "value": -gap}] if gap < 0 \
+        else [{"label": "Target met", "value": ""}]
+
+
+def goal_note(g, numbers_only):
+    """What sits under a goal bar. `figures` are labelled numbers; `note` is prose.
+
+    In the full layout both print. In numbers_only the prose is skipped and the figures
+    stand alone — and where a goal carries no figures the gap is computed here, so the
+    bar is never left bare just because the commentary moved off the page."""
+    figs = g.get("figures")
+    if numbers_only:
+        return figures_line(figs if figs else goal_gap(g))
+    bits = [figures_line(figs)] if figs else []
+    if g.get("note"):
+        bits.append(esc(g["note"]))
+    return " · ".join(bits)
+
+
+def goal_block(g, pal, numbers_only=False):
     st, tone = pace_note(g)
     ink = {"good": "#1E6B34", "warn": "#8A5A00", "bad": "#A32C22"}.get(tone, "#4A5563")
     return f"""<div style="margin-bottom:16px">
@@ -173,7 +285,7 @@ def goal_block(g, pal):
           <span style="color:{ink};font-weight:600;margin-left:8px">{esc(st)}</span></div>
       </div>
       {bar(g.get('attained'), g.get('target'), pal)}
-      <div style="font-size:11.5px;color:#7A828C;margin-top:5px">{esc(g.get('note',''))}</div>
+      <div style="font-size:11.5px;color:#7A828C;margin-top:5px">{goal_note(g, numbers_only)}</div>
     </div>"""
 
 
@@ -206,7 +318,7 @@ def deal_rows(deals, pal):
     return "".join(out)
 
 
-def track_group(t, pal, P):
+def track_group(t, pal, P, numbers_only=False):
     """One motion — new business or renewals — with its own goals and numbers.
 
     Kept visually separate because blending them hides both: a strong renewal quarter
@@ -223,28 +335,42 @@ def track_group(t, pal, P):
     if t.get("goals"):
         inner.append('<div style="background:#fff;border:1px solid #%s;border-radius:10px;'
                      'padding:15px 17px;margin-bottom:10px">%s</div>'
-                     % (pal["rule"], "".join(goal_block(g, pal) for g in t["goals"])))
+                     % (pal["rule"], "".join(goal_block(g, pal, numbers_only)
+                                             for g in t["goals"])))
     if t.get("renewal_tracker"):
-        inner.append(renewal_tracker(t["renewal_tracker"], pal, P))
+        inner.append(renewal_tracker(t["renewal_tracker"], pal, P, numbers_only))
     if t.get("stats"):
         inner.append('<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">%s</div>'
                      % "".join(card(s.get("label"), s.get("value"), s.get("sub", ""),
                                     s.get("tone", "neutral"), pal) for s in t["stats"]))
-    if t.get("narrative"):
+    if t.get("narrative") and not numbers_only:
         inner.append('<p style="font-size:12.5px;line-height:1.6;color:#2C3138;'
                      'margin:11px 2px 0">%s</p>' % esc(t["narrative"]))
     return '<div style="flex:1;min-width:340px">%s</div>' % "".join(inner)
 
 
-def track_row(tracks, pal, P):
+def track_has_content(t, numbers_only):
+    return bool(t.get("goals") or t.get("renewal_tracker") or t.get("stats")
+                or (t.get("narrative") and not numbers_only))
+
+
+def track_row(tracks, pal, P, numbers_only=False):
+    # A track with nothing under its heading is a heading over a hole — dropped.
+    shown = [t for t in tracks if track_has_content(t, numbers_only)]
+    if not shown:
+        return ""
     return ('<div style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start">%s</div>'
-            % "".join(track_group(t, pal, P) for t in tracks))
+            % "".join(track_group(t, pal, P, numbers_only) for t in shown))
 
 
-def renewal_tracker(r, pal, P):
+def renewal_tracker(r, pal, P, numbers_only=False):
     """Renewals are measured against 100%, not against a currency target — every renewal
     not secured is leakage. The ghost marker shows where the bar sat at the last forecast,
-    because 'we went from 20% to 50%' is the sentence someone actually wants."""
+    because 'we went from 20% to 50%' is the sentence someone actually wants.
+
+    numbers_only keeps the bar and its figures and drops the three written parts — the
+    note, the at-risk list and the resolved list. The at-risk *value* stays: it is a
+    number, and it is the segment drawn on the bar."""
     due = float(r.get("value_due") or 0)
     sec = float(r.get("value_secured") or 0)
     prev = float(r.get("value_secured_prev") or 0)
@@ -269,7 +395,7 @@ def renewal_tracker(r, pal, P):
                     f'width:{min(p_risk,1-min(p_now,1))*100:.1f}%;background:#F3C9C4"></div>')
 
     rows = []
-    for x in r.get("at_risk", []):
+    for x in ([] if numbers_only else r.get("at_risk", [])):
         rows.append(f"""<li style="margin-bottom:7px;line-height:1.5">
           <b>{esc(x.get('account',''))}</b> · {money(x.get('value'))} ·
           <span style="color:#A32C22">{esc(x.get('why',''))}</span>
@@ -279,7 +405,7 @@ def renewal_tracker(r, pal, P):
                     f'font-size:12.5px">{"".join(rows)}</ul></div>') if rows else ""
 
     closed = []
-    for x in r.get("closed_since", []):
+    for x in ([] if numbers_only else r.get("closed_since", [])):
         good = x.get("outcome", "").lower() in ("renewed", "expansion", "auto-renewed")
         ink = "#1E6B34" if good else "#A32C22"
         closed.append(f"""<li style="margin-bottom:6px;line-height:1.5">
@@ -308,9 +434,104 @@ def renewal_tracker(r, pal, P):
       <div style="font-size:11.5px;color:#7A828C;margin-top:6px">
         {moved or 'no movement since last forecast'}
         {(' · <span style="color:#A32C22">' + money(at_risk) + ' at risk</span>') if at_risk else ''}
-        {(' · ' + esc(r.get('note',''))) if r.get('note') else ''}
+        {(' · ' + esc(r.get('note',''))) if r.get('note') and not numbers_only else ''}
       </div>
       {closed_html}{at_risk_html}</div>"""
+
+
+def by_rep_block(reps, pal):
+    """Open pipeline per owner, as its own block.
+
+    It used to travel in the period's generic `stats` list, which meant the only way to
+    take it off the page was to delete every stat card with it. A dedicated key can be
+    dropped on its own — and is, when the payload says `by_rep_display: notes_only`.
+    The figures are still computed and recorded either way; this only decides whether a
+    team call opens on a row of per-person totals."""
+    cards = "".join(card(r.get("label") or r.get("owner"), r.get("value"), r.get("sub", ""),
+                         r.get("tone", "neutral"), pal) for r in reps)
+    return ('<div style="margin-top:14px"><div style="font-size:11px;font-weight:700;'
+            'letter-spacing:.06em;text-transform:uppercase;color:#7A828C;margin-bottom:8px">'
+            'By owner</div><div style="display:flex;gap:12px;flex-wrap:wrap">%s</div></div>'
+            % cards)
+
+
+def segment_table(t, pal, as_of=""):
+    """An inventory of deals for one segment — a region, a sector, whatever field the CRM
+    tags accounts with. Every type is in it, renewals and expansion included, because the
+    person running that part of the call owns all of them.
+
+    It is deliberately not the engagement table: no ranking, no trend, no 'where it
+    stands'. That table compares like with like and so stays new business only; this one
+    lists what is there. Rows are printed in the order given — the payload sorts (stage,
+    most advanced first, then amount), the renderer does not second-guess it."""
+    rows = t.get("rows") or []
+    th = 'style="padding:10px 12px"'
+    body = []
+    total = 0.0
+    for r in rows:
+        try:
+            total += float(r.get("amount") or 0)
+        except (TypeError, ValueError):
+            pass
+        cd = str(r.get("close_date") or "")
+        past = r.get("past_due")
+        if past is None:
+            past = bool(as_of) and len(cd) >= 10 and cd[:10] < str(as_of)[:10]
+        date_style = ' style="color:#A32C22;font-weight:600"' if past else ""
+        orig = ""
+        oc = str(r.get("original_currency") or "").upper()
+        if oc and oc != _BASE and r.get("original_amount") not in (None, ""):
+            try:
+                orig = (f'<div style="color:#7A828C;font-size:11px;font-weight:400">'
+                        f'{esc(oc)} {float(r["original_amount"]):,.0f}</div>')
+            except (TypeError, ValueError):
+                orig = ""
+        cat = (f'<div style="color:#7A828C;font-size:11px">{esc(r["forecast_category"])}</div>'
+               if r.get("forecast_category") else "")
+        pushes = r.get("pushes")
+        body.append(f"""<tr style="border-bottom:1px solid #{pal['rule']}">
+  <td style="padding:10px 12px;vertical-align:top;font-weight:600;font-size:12.5px">{esc(r.get('account',''))}</td>
+  <td style="padding:10px 12px;vertical-align:top;font-size:12.5px">{esc(r.get('type',''))}</td>
+  <td style="padding:10px 12px;vertical-align:top;font-size:12.5px;white-space:nowrap">{esc(r.get('owner',''))}</td>
+  <td style="padding:10px 12px;vertical-align:top;font-size:12.5px">{esc(r.get('stage',''))}{cat}</td>
+  <td style="padding:10px 12px;vertical-align:top;font-size:12.5px;white-space:nowrap"><span{date_style}>{show_date(cd)}</span></td>
+  <td style="padding:10px 12px;vertical-align:top;text-align:right;white-space:nowrap;
+    font-weight:600;font-size:12.5px">{money(r.get('amount'))}{orig}</td>
+  <td style="padding:10px 12px;vertical-align:top;text-align:center;font-size:12.5px">{esc('' if pushes is None else pushes)}</td>
+  <td style="padding:10px 12px;vertical-align:top;font-size:12px;line-height:1.5">{esc(r.get('next_step') or '(none recorded)')}</td></tr>""")
+    totals = t.get("totals") or {}
+    count = totals.get("count", len(rows))
+    amount = totals.get("amount", total)
+    if not rows:
+        body.append(f'<tr><td colspan="8" style="padding:14px 12px;font-size:12.5px;'
+                    f'color:#7A828C">{esc(t.get("empty_note") or "No open deals in this window.")}</td></tr>')
+    else:
+        body.append(f"""<tr style="background:#F4F5F7;font-weight:700;font-size:12.5px">
+  <td style="padding:10px 12px" colspan="5">Total · {esc(count)} deal{'' if count == 1 else 's'}</td>
+  <td style="padding:10px 12px;text-align:right;white-space:nowrap">{money(amount)}</td>
+  <td colspan="2"></td></tr>""")
+    sub = t.get("subtitle")
+    if sub is None:
+        figs = [{"value": f"{count} deal{'' if count == 1 else 's'}"},
+                {"value": amount, "suffix": "total"}] + list(t.get("figures") or [])
+        sub_html = figures_line(figs)
+    else:
+        sub_html = esc(sub)
+    tbl = f"""<div style="background:#fff;border:1px solid #{pal['rule']};border-radius:10px;
+      overflow:hidden"><div style="overflow-x:auto">
+      <table style="border-collapse:collapse;width:100%;min-width:900px">
+      <thead><tr style="background:#{pal['header']};color:#fff;font-size:11px;
+        text-transform:uppercase;letter-spacing:.05em;text-align:left">
+        <th {th}>Account</th><th {th}>Type</th><th {th}>Owner</th><th {th}>Stage</th>
+        <th {th}>Close</th><th style="padding:10px 12px;text-align:right">Amount</th>
+        <th style="padding:10px 12px;text-align:center">Pushes</th>
+        <th style="padding:10px 12px;width:32%">Next step</th></tr></thead>
+      <tbody>{''.join(body)}</tbody></table></div></div>"""
+    return f"""<section style="margin-bottom:26px">
+  <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:12px;flex-wrap:wrap">
+    <h2 style="font-size:15px;margin:0;color:#1A1A1A">{esc(t.get('title',''))}</h2>
+    <span style="font-size:12px;color:#7A828C">{sub_html}</span></div>
+  {tbl}</section>"""
 
 
 def section(title, subtitle, inner, pal):
@@ -324,6 +545,9 @@ def section(title, subtitle, inner, pal):
 def render(p):
     import sheetstyle as S
     set_currency(p.get("base_currency"))
+    numbers_only = layout_of(p) == "numbers_only"
+    by_rep_on = str(p.get("by_rep_display") or "cards").strip().lower() \
+        .replace("-", "_") != "notes_only"
     brand = S.load_brand(p.get("project_root"))
     P = S.Palette(brand)
     pal = {"rule": P.rule, "accent": P.accent, "accent_ink": P.accent_ink,
@@ -335,7 +559,7 @@ def render(p):
           border-radius:8px;padding:12px 15px;margin-bottom:10px">
           <div style="font-weight:700;font-size:13px;margin-bottom:3px">{esc(a.get('title',''))}</div>
           <div style="font-size:12.5px;color:#3A4048;line-height:1.55">{esc(a.get('detail',''))}</div>
-        </div>""" for a in p.get("alerts", []))
+        </div>""" for a in ([] if numbers_only else p.get("alerts", [])))
 
     def card_block(title, items):
         return ('<div style="flex:1;min-width:330px">'
@@ -366,7 +590,7 @@ def render(p):
                              c.get("tone", "neutral"), pal) for c in (hc or []))
 
     body = []
-    band = currency_band(p, pal)
+    band = "" if numbers_only else currency_band(p, pal)
     if band:
         body.append(band)
     if alerts:
@@ -378,19 +602,22 @@ def render(p):
     for per in p.get("periods", []):
         inner = []
         if per.get("tracks"):
-            inner.append(track_row(per["tracks"], pal, P))
+            inner.append(track_row(per["tracks"], pal, P, numbers_only))
         if per.get("goals"):
             inner.append('<div style="background:#fff;border:1px solid #%s;border-radius:10px;'
                          'padding:16px 18px">%s</div>'
-                         % (pal["rule"], "".join(goal_block(g, pal) for g in per["goals"])))
+                         % (pal["rule"], "".join(goal_block(g, pal, numbers_only)
+                                                 for g in per["goals"])))
         if per.get("renewals"):
             inner.append('<div style="margin-top:12px">%s</div>'
-                         % renewal_tracker(per["renewals"], pal, P))
+                         % renewal_tracker(per["renewals"], pal, P, numbers_only))
         if per.get("stats"):
             inner.append('<div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px">%s</div>'
                          % "".join(card(s.get("label"), s.get("value"), s.get("sub", ""),
                                         s.get("tone", "neutral"), pal) for s in per["stats"]))
-        if per.get("narrative"):
+        if per.get("by_rep") and by_rep_on:
+            inner.append(by_rep_block(per["by_rep"], pal))
+        if per.get("narrative") and not numbers_only:
             inner.append(f'''<p style="font-size:13px;line-height:1.65;color:#2C3138;
               margin:14px 2px 0">{esc(per["narrative"])}</p>''')
         body.append(section(per.get("title", ""), per.get("subtitle", ""),
@@ -409,11 +636,27 @@ def render(p):
             <th style="padding:10px 12px;width:22%">Next step</th></tr></thead>
           <tbody>{deal_rows(p['deals'], pal)}</tbody></table></div></div>"""
         body.append(section(p.get("deals_title", "New business — deal detail"),
-                            "new business only — renewals are tracked above", tbl, pal))
+                            p.get("deals_subtitle",
+                                  "new business only, ranked by engagement"), tbl, pal))
+
+    for t in p.get("segment_tables") or []:
+        body.append(segment_table(t, pal, p.get("as_of", "")))
 
     gen = esc(p.get("generated", ""))
-    cur_note = (f" · amounts converted to {esc(_BASE)} from 00-Config/fx-rates"
-                if _BASE else "")
+    # Stated in every layout and whatever the payload left out. The band above is a
+    # convenience; this line is the disclosure.
+    cur_note = " · " + currency_line(p)
+    source = esc(p.get("source_note") or "engagement from CRM activity, email and calendar"
+                 " · figures from the project registries")
+    # A numbers-only page takes its headline as figures where they are given, so the one
+    # line under the title is formatted by the same rule as every other number on it.
+    # A written headline wins in the full layout; the figures are the fallback, and the
+    # whole headline in numbers_only.
+    hf = p.get("headline_figures")
+    if hf and (numbers_only or not p.get("headline")):
+        headline = figures_line(hf)
+    else:
+        headline = esc(p.get("headline", ""))
     return f"""<!doctype html><meta charset="utf-8">
 <title>{esc(p.get('title','Forecast update'))}</title>
 <body style="margin:0;padding:26px;background:#F4F5F7;color:#1A1A1A;
@@ -425,11 +668,11 @@ def render(p):
       {esc(p.get('cadence',''))} forecast · {esc(p.get('scope',''))}</div>
     <h1 style="font-size:21px;margin:6px 0 0">{esc(p.get('title',''))}</h1>
     <div style="font-size:13px;opacity:.85;margin-top:7px;line-height:1.55">
-      {esc(p.get('headline',''))}</div>
+      {headline}</div>
   </div>
   {''.join(body)}
   <div style="color:#98A0AA;font-size:11px;margin-top:22px">Generated {gen} ·
-    engagement from CRM activity, email and calendar · figures from the project registries{cur_note}</div>
+    {source}{cur_note}</div>
 </div></body>"""
 
 

@@ -42,6 +42,12 @@
       "owner": "crm"
     },
     {
+      "name": "segment",
+      "type": "text",
+      "owner": "crm",
+      "note": "The CRM's own segment tag for this deal's account \u2014 region, sector, division \u2014 from segment_field in crm-profile/field-map.json. Stored as tagged and never reclassified here, so a split built on it matches the CRM's reports. Not drift-checked: nobody edits it in the folder. Kept current by crm_sync.py --fill."
+    },
+    {
       "name": "stage",
       "type": "enum",
       "required": true,

@@ -428,6 +428,25 @@ Record what was decided in the checklist's `notes` — "forecast on `Amount_Comm
 is the list price before discount" is exactly the sort of thing that would otherwise be
 rediscovered painfully in three months.
 
+**e. The segment tag, if the team splits its pipeline.** Ask once:
+
+> Does the team split its pipeline by region, sector or division — and is that tagged in the CRM?
+
+If it is, find the field (often on the Account rather than the deal — `Account.Division__c`, say)
+and its values, and record it on the opportunities object in `field-map.json`:
+
+```json
+"segment_field": "Account.Division__c",
+"segment_labels": {"US Public Sector": "Public Sector"},
+"segment_order": ["APAC", "US Public Sector", "Commercial"]
+```
+
+`segment_labels` is display only; `segment_order` is the order the forecast's tables appear in.
+The tag is used **as recorded** — never reclassified by geography or account name — so show them a
+handful of tagged accounts and let them notice anything odd; the fix for an odd tag is in the CRM.
+Then fill the column once from the reconciliation pull:
+`crm_sync.py --fill <project> --registry opportunities --json-file snapshot.json`.
+
 ### Module-specific notes
 
 - **Leads** — expect sparse data and high volume. Derive `contactable` from
@@ -872,6 +891,30 @@ forecast produced after the meeting is a record, not a tool. Record `forecast_ca
 `forecast_day:`. Offer quarterly and annual runs too — those are the ones people mean to do and
 don't.
 
+Then ask how the page is used, because it decides the layout:
+
+> On the forecast call, is the page something people read, or something they look things up in
+> while someone talks? And should it show each person's pipeline total?
+
+Write the answers as keys under `### Forecast page (forecast-update)` in `config.md`:
+
+```markdown
+### Forecast page (forecast-update)
+
+- forecast_layout: full   # full | numbers_only
+- forecast_by_rep: cards   # cards | notes_only
+- forecast_segment_tables: false   # true | false — needs segment_field in crm-profile/field-map.json
+- forecast_segment_window: quarter   # quarter | month | period
+- forecast_exclude_stages: none   # none, or comma-separated stages kept out of every figure
+```
+
+`numbers_only` is the reference sheet — figures and deal tables, with the commentary going to the
+user in chat instead. `notes_only` keeps per-person totals off a page the team reads; they are still
+recorded. Segment tables need the tag from Track 4, step e (opportunities). `python3 "$S/forecast_payload.py" --add-config
+<project>` writes any of these that are missing, with the defaults, and never touches one there.
+**Record them as keys, not as a paragraph.** A layout described only in prose is followed when
+someone remembers it and silently lost when a scheduled prompt is rewritten.
+
 ---
 
 ## Track 8 — Verify and hand off
@@ -910,6 +953,7 @@ Common asks and where they land:
 | "My quota changed" | Track 6; supersede the old goal row, don't overwrite it |
 | "Change the follow-up window / cap" | Edit the rule row; the floors are on by default, so this is a number, not a switch |
 | "Less news in the brief" / "search my whole book daily" | The `news_sweep_*` keys in `config.md` — narrow a group (`off`, a shorter window, a smaller top-N) or widen it (`daily`). `news_sweep_required: false` turns the step off and is said in the Preflight line by its absence |
+| "Just numbers on the forecast" / "no by-rep section" / "tables by region" | `forecast_layout: numbers_only`, `forecast_by_rep: notes_only`, `forecast_segment_tables: true` in `config.md`; the last needs `segment_field` (Track 4, step e) |
 | "Stop asking me with cards / start asking with cards" | `approval_style:` in `config.md` — `numbered` or `prompts`; one key, every skill reads it |
 | "Why did the brief draft no follow-ups?" | Almost always an empty activity cache: `activity_sync.py --status`, then a full 90-day ingest and `--lead-touch`. A blank touch date is overdue, never a reason to skip |
 | "Move to Excel" | `csvguard.py --convert-all <project> --to xlsx` |

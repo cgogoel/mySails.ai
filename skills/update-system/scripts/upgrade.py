@@ -597,6 +597,34 @@ def report(src, dst, actions, has_baseline, project, legacy=()):
     return 1
 
 
+# Scripts that own config keys, what the keys are called, and what adding them means.
+CONFIG_KEY_OWNERS = [
+    ("market_sweep", "news_sweep_*", "2026-11-16",
+     "the daily brief's news sweep is a required step; these keys say what it covers",
+     "The daily brief's news sweep is now a required step; change these keys to narrow "
+     "it, or set news_sweep_required: false."),
+    ("forecast_payload", "forecast_*", "2026-11-24",
+     "the forecast page's layout, by-owner section and segment tables; the defaults "
+     "reproduce the page you already have",
+     "The defaults reproduce the forecast page you already had. If your config describes "
+     "a numbers-only page, no by-owner section or division tables in prose, set "
+     "forecast_layout: numbers_only, forecast_by_rep: notes_only and "
+     "forecast_segment_tables: true — prose does not switch them."),
+]
+
+
+def _load(src, name):
+    import importlib.util
+    path = os.path.join(src, "scripts", f"{name}.py")
+    if not os.path.isfile(path):
+        return None
+    sys.path.insert(0, os.path.join(src, "scripts"))
+    spec = importlib.util.spec_from_file_location(name, path)
+    M = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(M)
+    return M
+
+
 def config_keys(src, project, do_apply):
     """Config keys a release added with a default, brought into an existing config.md.
 
@@ -604,32 +632,29 @@ def config_keys(src, project, do_apply):
     rewritten — that is how one folder's news sweep vanished for three weeks. A key in
     config.md survives that, and the user can see and change it. So the upgrade adds any
     missing key, with its default, under its own heading; it never rewrites one present.
-    Today that is the news_sweep_* keys (template 2026-11-16)."""
-    import importlib.util
-    path = os.path.join(src, "scripts", "market_sweep.py")
-    if not os.path.isfile(path):
-        return 0
-    sys.path.insert(0, os.path.join(src, "scripts"))
-    spec = importlib.util.spec_from_file_location("market_sweep", path)
-    M = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(M)
-    miss = M.missing_config_keys(project)
-    if miss is None:
-        print("\n  config: no 00-Config/config.md — configure-project writes the news sweep "
-              "keys when it creates one.")
-        return 0
-    if not miss:
-        return 0
-    if not do_apply:
-        print(f"\n  config: {len(miss)} news_sweep_* key(s) missing from config.md — --apply "
-              "adds them with their defaults (the daily brief's news sweep is a required "
-              "step; these keys say what it covers).")
-        return 1
-    M.add_config_keys(project)
-    print(f"\n  config: added {len(miss)} news_sweep_* key(s) to 00-Config/config.md with "
-          f"their defaults ({', '.join(miss)}). The daily brief's news sweep is now a "
-          "required step; change these keys to narrow it, or set news_sweep_required: false.")
-    return 0
+    The news_sweep_* keys arrived with template 2026-11-16, the forecast_* keys with
+    2026-11-24."""
+    rc = 0
+    for name, pattern, since, why, after in CONFIG_KEY_OWNERS:
+        M = _load(src, name)
+        if M is None:
+            continue
+        miss = M.missing_config_keys(project)
+        if miss is None:
+            print(f"\n  config: no 00-Config/config.md — configure-project writes the "
+                  f"{pattern} keys when it creates one.")
+            return 0
+        if not miss:
+            continue
+        if not do_apply:
+            print(f"\n  config: {len(miss)} {pattern} key(s) missing from config.md — "
+                  f"--apply adds them with their defaults ({why}).")
+            rc = 1
+            continue
+        M.add_config_keys(project)
+        print(f"\n  config: added {len(miss)} {pattern} key(s) to 00-Config/config.md with "
+              f"their defaults ({', '.join(miss)}). {after}")
+    return rc
 
 
 def main():

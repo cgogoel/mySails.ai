@@ -1,6 +1,10 @@
 {
   "registry": "forecast_snapshots",
   "path": "09-Briefs/Forecast/snapshots.csv",
+  "legacy_paths": [
+    "09-Briefs/Forecast/forecast-snapshots"
+  ],
+  "legacy_paths_note": "Scheduled prompts written from early guidance named this file forecast-snapshots.xlsx. csvguard --check-all renames a lone legacy file to the canonical name, and any command handed the legacy path is pointed at the canonical one. Where both exist it stops and asks: two snapshot files means two histories, and choosing one silently loses the other.",
   "id_prefix": "FCST",
   "id_width": 4,
   "browsable": true,

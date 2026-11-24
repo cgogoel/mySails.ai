@@ -132,7 +132,54 @@ def schema_for_file(csv_path, root=None):
     for s in load_schemas(root).values():
         if s.get("path") == rel or os.path.splitext(s.get("path", ""))[0] == stem:
             return s, root
+    for s in load_schemas(root).values():
+        if stem in [os.path.splitext(x)[0] for x in s.get("legacy_paths", [])]:
+            return s, root
     return None, root
+
+
+def legacy_target(path, root):
+    """If `path` names a registry by a retired file name, the canonical file to use
+    instead — else None. A scheduled prompt written before a rename keeps using the old
+    name for as long as nobody edits it, and writing history into a second file nobody
+    reads is the quiet way to lose it."""
+    root = root or find_project_root(path)
+    if not root:
+        return None
+    rel = os.path.relpath(os.path.abspath(path), root).replace(os.sep, "/")
+    stem = os.path.splitext(rel)[0]
+    for s in load_schemas(root).values():
+        if stem in [os.path.splitext(x)[0] for x in s.get("legacy_paths", [])]:
+            return resolve_path(os.path.join(root, s["path"]), root)
+    return None
+
+
+def migrate_legacy_paths(root, schemas):
+    """Rename a lone legacy file to its canonical name; report when both exist.
+
+    Rename, not copy-and-delete: os.rename works on the mounts where unlink does not, and
+    a rename cannot leave two diverging copies behind. The extension is kept — a folder
+    whose snapshots are .xlsx keeps them .xlsx."""
+    problems = []
+    for s in schemas.values():
+        for lp in s.get("legacy_paths", []):
+            stem = os.path.join(root, os.path.splitext(lp)[0])
+            old = next((stem + e for e in (".xlsx", ".csv") if os.path.exists(stem + e)), None)
+            if not old:
+                continue
+            canon = resolve_path(os.path.join(root, s["path"]), root)
+            if os.path.exists(canon):
+                problems.append(f"{os.path.relpath(old, root)} and "
+                                f"{os.path.relpath(canon, root)} both exist — two copies of "
+                                f"the {s['registry']} history. Merge the rows into "
+                                f"{os.path.relpath(canon, root)}, then move the other into "
+                                f"_to_delete/.")
+                continue
+            new = os.path.splitext(os.path.join(root, s["path"]))[0] + os.path.splitext(old)[1]
+            os.rename(old, new)
+            print(f"renamed {os.path.relpath(old, root)} -> {os.path.relpath(new, root)} "
+                  f"(the {s['registry']} registry's name since template 2026-11-24)")
+    return problems
 
 
 # ------------------------------------------------------ storage format layer
@@ -934,6 +981,32 @@ def load_field_map(root):
         return {}
 
 
+def object_fields(fm, registry):
+    """The local-column -> CRM-field map for one registry, with the profile's
+    `segment_field` folded in as `segment`.
+
+    The segment tag usually lives on a related record (Account.Division__c in Salesforce)
+    rather than on the deal, so the profile names it once, beside `segment_labels`, instead
+    of hiding it among the deal's own fields. Every reader of the map goes through here so
+    that one declaration reaches the sync query, the verify comparison, the refresh and an
+    export ingest alike."""
+    obj = ((fm or {}).get("objects", {}) or {}).get(registry, {}) or {}
+    fields = dict(obj.get("fields", {}) or {})
+    if obj.get("segment_field") and "segment" not in fields:
+        fields["segment"] = obj["segment_field"]
+    return fields
+
+
+def fill_fields(fm, registry, schema):
+    """CRM-owned columns that are refreshed by --fill rather than drift-checked: mapped,
+    owned by the CRM, and not in the verify set. Today that is the segment tag."""
+    fields = object_fields(fm, registry)
+    compare = set(verify_fields(schema))
+    return [c["name"] for c in schema["columns"]
+            if c["name"] in fields and column_owner(c) == "crm"
+            and c["name"] not in compare and c["name"] == "segment"]
+
+
 def column_owner(col):
     """Who is allowed to write this column. Declared per column in the schema; the
     default is 'local', because a field nobody has classified is safer left alone than
@@ -1067,7 +1140,7 @@ def sync_query(root, registry):
     schema = schema_by_registry(root, registry)
     fm = load_field_map(root)
     obj = (fm.get("objects", {}) or {}).get(registry, {})
-    fields = obj.get("fields", {})
+    fields = object_fields(fm, registry)
     if not obj:
         print(f"{registry}: no CRM mapping in crm-profile/field-map.json — "
               f"this registry is local-only, nothing to verify.")
@@ -1087,10 +1160,18 @@ def sync_query(root, registry):
         api.append(d["id_field"])
     if not fields.get("crm_last_modified") and d["modified_fields"]:
         api.append(d["modified_fields"][0])
+    # Columns kept current by --fill ride along in the same pull: one query, so the
+    # snapshot that verifies the registry also carries the tags. They are not compared.
+    fill = [f for f in fill_fields(fm, registry, schema) if fields.get(f) not in api]
+    for f in fill:
+        api.append(fields[f])
     print(f"object:   {obj.get('crm_object', registry)}")
     print(f"filter:   {obj.get('default_filter', '(none recorded)')}")
     print(f"fields:   {', '.join(api)}")
     print(f"local:    {', '.join(want)}")
+    if fill:
+        print(f"filled:   {', '.join(fill)} — not compared; after --verify-sync, run "
+              f"crm_sync.py --fill <project> --registry {registry} --json-file <same snapshot>")
     print()
     if d["query_language"] == "soql":
         where = obj.get("default_filter")
@@ -1127,6 +1208,7 @@ def _to_local(rec, fields, schema, dialect=None):
 
     rev = {v: k for k, v in (fields or {}).items()}
     names = {c["name"] for c in schema["columns"]}
+    rec = flatten_record(rec)
     id_names = {flat(x) for x in
                 [d.get("id_field"), "crm_id"] + list(d.get("id_aliases") or []) if x}
     mod_names = {flat(x) for x in
@@ -1141,6 +1223,25 @@ def _to_local(rec, fields, schema, dialect=None):
             out.setdefault("crm_id", v)
         elif flat(k) in mod_names:
             out.setdefault("crm_last_modified", v)
+    return out
+
+
+def flatten_record(rec, prefix=""):
+    """{'Account': {'Division__c': 'APAC'}} -> {'Account.Division__c': 'APAC'}.
+
+    Connectors return a related record's field nested under the relationship, while the
+    profile names it with a dot. Without this a mapped relationship field is silently
+    absent from every pull — the column stays blank and nothing says why. The
+    connector's own bookkeeping key (`attributes` in Salesforce) is dropped."""
+    out = {}
+    for k, v in (rec or {}).items():
+        if k == "attributes":
+            continue
+        key = f"{prefix}{k}"
+        if isinstance(v, dict):
+            out.update(flatten_record(v, key + "."))
+        else:
+            out[key] = v
     return out
 
 
@@ -1184,7 +1285,7 @@ def verify_sync(root, registry, crm_records, verbose=False, partial=False):
         return 0
     fm = load_field_map(root)
     d = set_dialect(fm)
-    fields = ((fm.get("objects", {}) or {}).get(registry, {}) or {}).get("fields", {})
+    fields = object_fields(fm, registry)
     spec = {c["name"]: c for c in schema["columns"]}
 
     header, rows = read_table(path, schema)
@@ -1468,6 +1569,15 @@ def main():
     # ---- resolve schema for the remaining ops
     target = a.check or a.repair or a.next_id or a.append or a.upsert
     if target:
+        canon = legacy_target(target, a.project)
+        if canon:
+            print(f"note: {os.path.basename(target)} is this registry's old name — using "
+                  f"{os.path.basename(canon)}. Update whatever prompt still names the old "
+                  f"file.", file=sys.stderr)
+            for attr in ("check", "repair", "next_id", "append", "upsert"):
+                if getattr(a, attr) == target:
+                    setattr(a, attr, canon)
+            target = canon
         real = resolve_path(target, a.project)
         if real != target:
             if a.check == target: a.check = real
@@ -1720,6 +1830,9 @@ def main():
     if a.check_all:
         root = os.path.abspath(a.check_all)
         schemas = load_schemas(root)
+        legacy_problems = migrate_legacy_paths(root, schemas)
+        for lp in legacy_problems:
+            print(f"NEEDS YOU  {lp}\n")
 
         # Sync-conflict copies: OneDrive/SharePoint/Drive resolve simultaneous edits by
         # forking the file. Nothing reads the fork, so edits in it are silently lost
@@ -1793,6 +1906,8 @@ def main():
             checked += 1
             fixes, problems, _, _ = process(p, s, repair=True)
             worst = max(worst, report(p, fixes, problems))
+        if legacy_problems:
+            worst = max(worst, 1)
         if checked == 0:
             print("  no registry files created yet")
         elif worst == 0:

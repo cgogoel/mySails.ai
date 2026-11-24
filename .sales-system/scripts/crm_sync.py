@@ -20,6 +20,10 @@ Hence three verbs that mean different things and refuse to be each other:
              every row you left out as missing from the CRM.
              local and derived columns survive untouched. Never renumbers an id.
   --verify   Read-only. Reports drift in both directions and changes nothing.
+  --fill     Writes only the CRM-owned tag columns that are never drift-checked — today
+             the `segment` tag from the profile's segment_field — on rows that already
+             exist. No new rows, no other column, no sync stamps. Safe unattended:
+             nobody edits these in the folder, so there is no local change to lose.
 
 Plus an ingest path for bulk data, because pulling 27,000 leads through a connector one
 record at a time is not a plan:
@@ -39,6 +43,7 @@ Usage:
   crm_sync.py --refresh <project> --registry NAME --json-file recs.json [--dry-run]
                                                                  [--partial]
   crm_sync.py --verify  <project> --registry NAME --json-file snapshot.json
+  crm_sync.py --fill    <project> --registry NAME --json-file snapshot.json [--dry-run]
   crm_sync.py --ingest  <project> --registry NAME [--file export.csv] [--mode refresh]
 
 Exit codes: 0 fine, 1 needs a human, 2 usage error.
@@ -183,7 +188,7 @@ def build_label_map(root, registry, schema, extra=None):
     names ('Status'). Both have to resolve, plus whatever the user overrides."""
     fm = G.load_field_map(root)
     d = G.set_dialect(fm)
-    fields = ((fm.get("objects", {}) or {}).get(registry, {}) or {}).get("fields", {})
+    fields = G.object_fields(fm, registry)
     m = {}
     for c in schema["columns"]:
         m[norm_label(c["name"], d)] = c["name"]
@@ -407,12 +412,90 @@ def do_refresh(root, registry, records, dry_run=False, force=False, source="",
     return 0
 
 
+def do_fill(root, registry, records, dry_run=False, force=False):
+    """Bring tag columns up to date from a pull, touching nothing else.
+
+    Why a verb of its own: --refresh accepts every CRM-owned column, which an unattended
+    run must not do; and a tag added to a schema arrives blank in every existing row, so
+    if it were drift-checked the first verify after an upgrade would report the whole
+    registry as drifted. A column the folder never edits has no local value to protect,
+    so filling it is not accepting anyone's edit over the team's."""
+    schema = G.schema_by_registry(root, registry)
+    fm = G.load_field_map(root)
+    cols = G.fill_fields(fm, registry, schema)
+    if not cols:
+        print(f"{registry}: nothing to fill — the profile maps no tag column "
+              f"(segment_field in crm-profile/field-map.json).")
+        return 0
+    path = registry_path(root, schema)
+    if not os.path.exists(path):
+        print(f"{os.path.basename(path)} doesn't exist yet — nothing to fill.")
+        return 1
+    header, rows = G.read_table(path, schema)
+    idx = {h: i for i, h in enumerate(header)}
+    missing = [c for c in cols if c not in idx]
+    if missing:
+        print(f"error: {os.path.basename(path)} has no {', '.join(missing)} column yet — "
+              f"run csvguard.py --check-all first to add it.", file=sys.stderr)
+        return 2
+    have = {}
+    for r in rows:
+        k = G.crm_key(r[idx["crm_id"]]) if idx["crm_id"] < len(r) else ""
+        if k:
+            have[k] = r
+    recs, carried, unknown, would, blank_kept = [], 0, 0, [], 0
+    for rec in records:
+        k = G.crm_key(rec.get("crm_id", ""))
+        if k not in have:
+            unknown += 1
+            continue
+        sub = {"crm_id": rec["crm_id"]}
+        for c in cols:
+            if c in rec:
+                sub[c] = "" if rec[c] is None else str(rec[c])
+        if len(sub) > 1:
+            carried += 1
+            row = have[k]
+            for c in cols:
+                if c in sub:
+                    cur = row[idx[c]] if idx[c] < len(row) else ""
+                    if sub[c] == "" and cur:
+                        blank_kept += 1
+                    elif sub[c] != cur:
+                        would.append(f"{row[idx['id']] if 'id' in idx else k}: {c} "
+                                     f"{cur!r} -> {sub[c]!r}")
+            recs.append(sub)
+    if not carried:
+        f = G.object_fields(fm, registry)
+        print(f"error: none of the {len(records)} records carried "
+              f"{', '.join(f.get(c, c) for c in cols)}. Was it in the SELECT? "
+              f"csvguard.py --sync-query lists it.", file=sys.stderr)
+        return 1
+    print(f"fill {registry} ({', '.join(cols)}): {len(would)} change(s) across "
+          f"{carried} record(s)"
+          + (f"; {unknown} not in the registry, left for --refresh" if unknown else "")
+          + (f"; {blank_kept} blank in the CRM, local tag kept" if blank_kept else ""))
+    for w in would[:25]:
+        print(f"  {w}")
+    if len(would) > 25:
+        print(f"  ... and {len(would) - 25} more")
+    if dry_run or not would:
+        return 0
+    u, i, sk, _ = G.upsert(path, schema, recs, key="crm_id", root=root,
+                           only_owner=["crm"], stamp=False, force=force)
+    assert i == 0, "fill must never insert"
+    log_sync(root, "pull", registry, "ok", f"fill {', '.join(cols)}: {u} rows",
+             fields=",".join(cols))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("--plan")
     ap.add_argument("--seed")
     ap.add_argument("--refresh")
     ap.add_argument("--verify")
+    ap.add_argument("--fill")
     ap.add_argument("--ingest")
     ap.add_argument("--registry")
     ap.add_argument("--json")
@@ -434,7 +517,8 @@ def main():
                          "are not reported as missing from the CRM.")
     a = ap.parse_args()
 
-    root = os.path.abspath(a.plan or a.seed or a.refresh or a.verify or a.ingest or "")
+    root = os.path.abspath(a.plan or a.seed or a.refresh or a.verify or a.fill
+                           or a.ingest or "")
     if not root or not os.path.isdir(os.path.join(root, G.SYSTEM_DIR)):
         print("error: pass a project root that contains .sales-system", file=sys.stderr)
         return 2
@@ -468,12 +552,15 @@ def main():
         schema = G.schema_by_registry(root, a.registry)
         fm = G.load_field_map(root)
         d = G.set_dialect(fm)
-        fields = ((fm.get("objects", {}) or {}).get(a.registry, {}) or {}).get("fields", {})
+        fields = G.object_fields(fm, a.registry)
         return [G._to_local(r, fields, schema, d) for r in recs]
 
     if a.verify:
         return G.verify_sync(root, a.registry, load_records(), verbose=a.verbose,
                              partial=a.partial)
+
+    if a.fill:
+        return do_fill(root, a.registry, load_records(), dry_run=a.dry_run, force=a.force)
 
     if a.seed:
         return do_seed(root, a.registry, load_records(), force=a.force)

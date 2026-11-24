@@ -6,6 +6,57 @@ gained — and, more importantly, what quietly means something different now.
 
 The format is one `## YYYY-MM-DD` heading per template version, matching `VERSION.json`.
 
+## 2026-11-24
+
+Scripts, schemas, skills and `CONVENTIONS.md`. Plugin `0.17.0`; `requires_template` moves to
+**2026-11-24**, because the forecast now calls a new script and a new `crm_sync.py` verb. Run
+`update-system` — it adds a `segment` column to opportunities and five `forecast_*` keys to your
+`config.md` — and in a split setup, run it with the device-copy steps.
+
+**The forecast page can be a numbers-only reference sheet, with deal tables by region or
+division.** Raised after one team's 23 November forecast, which read as a briefing when the call
+uses it to look things up: the run had to strip keys out of the payload by hand, delete every stat
+card to lose the by-rep row, and splice three division tables into the HTML before the footer.
+
+- **`forecast_layout: numbers_only`** — header with a one-line numeric headline, headline cards,
+  goal bars with their figures, the renewal coverage bar, stat cards and deal tables. The renderer
+  skips alerts, every narrative, goal prose, the renewal note and lists, and the currency band,
+  even when the payload carries them. The commentary still gets written; it goes to you in chat and
+  into the snapshot `notes`. Default `full`, which is the page you have now.
+- **The footer always states the currency** and what was converted, whatever the layout. Before,
+  the only way to drop the band was to blank `base_currency`, which dropped the disclosure too.
+- **`forecast_by_rep: notes_only`** keeps per-owner totals off the page. They travel in their own
+  `by_rep` key now instead of the period's general stat cards, so they can go without taking the
+  other cards with them — and they are recorded in the snapshot notes either way. Default `cards`.
+- **Segment tables** (`forecast_segment_tables: true`, `forecast_segment_window: quarter`) — one
+  table per value of a CRM tag, every open deal closing in the window, renewals and expansion
+  included: account, type, owner, stage and forecast category, close date (past dates in red),
+  converted amount with the original currency beneath, pushes, the next step verbatim, a total.
+  An inventory, not a ranking, so it sits beside the new-business engagement table rather than
+  contradicting it. The tag is used as recorded in the CRM and never reclassified.
+- **`segment_field`** in `crm-profile/field-map.json` names the tag (`Account.Division__c`, with
+  `segment_labels` and `segment_order`), and opportunities gain a **`segment`** column. It rides
+  along in the `--sync-query` pull without being drift-checked, and **`crm_sync.py --fill`** writes
+  it: that column only, existing rows only, never cleared by a blank — safe unattended. Connector
+  records nested under a relationship (`{"Account": {"Division__c": …}}`) are now flattened, so a
+  mapped related field is no longer silently absent.
+- **`forecast_payload.py`** builds the standard payload from the folder — totals by track and
+  category, goal bars, the engagement table with a facts-only "where it stands", the renewal bar,
+  per-owner figures, segment tables, owner changes since the last forecast of the same cadence, and
+  the snapshot row (`--snapshot-row`). Judgement goes in through `--merge`; a hand-typed number
+  only through `overrides`, which the report lists. No more weekly hand-built generator.
+- **One snapshot file name: `09-Briefs/Forecast/snapshots`.** A command handed the old
+  `forecast-snapshots` name is pointed at it, and `csvguard --check-all` renames a lone old file;
+  where both exist it stops and asks.
+- **`forecast_exclude_stages`** keeps a stage (a pre-pipeline "Pursuit", say) out of every figure.
+
+**What this means for you:** nothing changes on the page until you change a key — the defaults are
+today's layout. If your `config.md` describes a numbers-only page or division tables in prose, set
+the keys; prose does not switch them. **CRM aggregates over a mixed-currency book are a trap**:
+`SUM(Amount)` in Salesforce converts at the org's static rates before adding, so it does not
+combine with folder-converted totals — select records, or group by currency (CONVENTIONS §8a).
+Owner changes are now found by comparing runs, not from field history, which may not be tracked.
+
 ## 2026-11-16
 
 Scripts, skills and `CONVENTIONS.md`. Plugin `0.16.0`; `requires_template` moves to

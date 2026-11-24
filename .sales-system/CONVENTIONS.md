@@ -296,7 +296,11 @@ Then:
 
 - CRM pulls filter by the team's user IDs (or the manager's role hierarchy), not one person.
 - `owner` becomes a real dimension. Roll-ups break out by rep, and coverage and quota
-  attainment are computed per rep against `team.csv`, not just in aggregate.
+  attainment are computed per rep against `team.csv`, not just in aggregate. Computed is not
+  the same as printed: on a page the whole team reads, a row of per-person totals turns a
+  pipeline review into a leaderboard — and a misleading one, where one large renewal outranks a
+  full book. The forecast's `forecast_by_rep:` decides whether they reach the page; either way
+  they are recorded in the snapshot notes, and owner still shows per deal.
 - Briefs speak about the team: "Dana has three deals slipping; the team is 68% to number."
 - Flag rep-level anomalies a manager would want — someone with no activity this week, a rep
   whose forecast moved more than the rest, an unowned record.
@@ -700,6 +704,23 @@ there; if `last_updated` is later than `last_synced`, it came from here.
 A row with an empty `crm_id` has never been pushed. Don't create CRM records as a side effect
 of some other task — creating records in a system of record is its own decision.
 
+### Tags the folder never edits: `--fill`
+
+Some CRM-owned columns are tags rather than deal facts — the account's segment, region or
+division. Nobody edits them in the folder, so there is no local value to protect, and a drift
+check on them would only produce noise: a tag column added by a template update arrives blank in
+every existing row, and the first verify afterwards would report the entire registry as drifted.
+Those columns ride along in the `--sync-query` pull without being compared, and
+`crm_sync.py --fill` writes them — that column only, existing rows only, no sync stamps, and a
+blank in the CRM never clears a local value. Because nothing local can be lost, `--fill` is safe in
+an unattended run where `--refresh` is not.
+
+The segment tag is declared once in `crm-profile/field-map.json`, as `segment_field` on the
+object (`Account.Division__c`, say), with optional `segment_labels` for display and
+`segment_order` for the order tables appear in. It is stored **as tagged** and never
+reclassified — not by geography, not by account name — so a split built on it matches the CRM's
+own reports. A tag that looks wrong is something to raise with the user, not to correct.
+
 ### Verify before you report
 
 **Run a drift check at the top of every brief and every forecast**, before computing anything
@@ -1002,6 +1023,16 @@ percentage is a number nobody quoted.
 
 Run `fx.py --convert <project>` after any import, amount change or stage change, and before
 building anything that adds up.
+
+**A CRM's aggregate query is not a converted total.** In a multi-currency org, `SUM(Amount)` and
+its relatives do not add the native amounts: the CRM converts each record first, at **its own**
+rate table, and returns the sum in the corporate currency. Salesforce does this at the static
+`CurrencyType` rates — a £95,115 deal came back as 118,893.75, which is neither the pounds nor the
+folder's conversion of them. Add that figure to totals built from `converted_amount` and the page
+quietly mixes two rate sets, and nothing on it looks wrong. So, from a CRM query, either select
+the records and let `fx.py --convert` do the conversion, or group the aggregate by currency
+(`GROUP BY CurrencyIsoCode`) and convert each native subtotal at the folder's rates. Never take an
+ungrouped aggregate over a mixed book as a figure.
 
 - **Money is printed in full, everywhere, with a symbol and thousands separators.** `$3,000,000`
   and `$240,570`, never `$3M` or `$240.6K`. These figures get read aloud and compared against

@@ -314,6 +314,10 @@ derived, so stale values are worse than absent ones. Where the contacts registry
 python3 $S/csvguard.py --verify-sync <project> --registry opportunities --crm-json snapshot.json
 ```
 
+Where the profile names a `segment_field`, the same pull carries the segment tag without
+comparing it; write it with `crm_sync.py --fill <project> --registry opportunities --json-file
+snapshot.json`. It touches that column only and is safe to run on every pull.
+
 DRIFT means someone else changed the CRM — refresh to accept, or push if the local value is
 right. AHEAD means a local change was never pushed and the CRM is currently wrong. CONFLICT
 means both moved; show both and ask, per `CONVENTIONS.md` §7.
