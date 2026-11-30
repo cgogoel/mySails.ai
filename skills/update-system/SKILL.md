@@ -124,6 +124,15 @@ and where you find one, say so and offer to set `forecast_layout: numbers_only`,
 Segment tables also need `segment_field` in `crm-profile/field-map.json` and one
 `crm_sync.py --fill` to populate the new `segment` column.
 
+**The upgrade adds `segment_split: unasked`, and that is a question to ask now, not a default to
+leave.** When the output says `ASK THE USER`, ask before finishing the update: how does the team
+split its pipeline, whether by region, division or sector tagged in the CRM, by the territory each
+owner covers, or not at all? Follow `configure-project` Track 4, step e. Look first, and offer what
+you find: a region or division field in the CRM profile, `territory` on the team roster, or a split
+described in `config.md` or a scheduled forecast prompt. Never record the answer from that evidence
+alone. If nobody is there to ask (a scheduled run), leave it `unasked`; the forecast and the
+upgrade both keep raising it until someone answers.
+
 A new column that nothing populates is worse than no column, because it reads as a value of
 nothing. Where a release adds derived columns with a script behind them, run that script too
 before saying the update is done — for the currency columns that is `fx.py --convert <project>`,

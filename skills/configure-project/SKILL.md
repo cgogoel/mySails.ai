@@ -428,12 +428,40 @@ Record what was decided in the checklist's `notes` — "forecast on `Amount_Comm
 is the list price before discount" is exactly the sort of thing that would otherwise be
 rediscovered painfully in three months.
 
-**e. The segment tag, if the team splits its pipeline.** Ask once:
+**e. How the pipeline is split — always ask, never assume.** Every folder with an opportunities
+registry gets this question, in every scope, and the answer is recorded as `segment_split:` in
+`config.md`. Until it is, the key reads `unasked` and the setup dashboard keeps the step open.
+Don't skip it because the team looks small, and don't infer the answer from account names,
+countries or owners: a team that runs its forecast call region by region shouldn't have to find
+the option on its own, and a guessed split puts deals in the wrong region's list.
 
-> Does the team split its pipeline by region, sector or division — and is that tagged in the CRM?
+**Look first, so the question can offer what is already there.** Before asking, check for:
+- a region, division, sector or territory field on the CRM Account or Opportunity. Read
+  `crm-profile/profile.md` and the object schema, and look for names like `Division__c`,
+  `Region__c`, `Territory__c`, `Sales_Segment__c` or `Theater__c`, plus their picklist values;
+- `territory` filled in on `00-Config/team` rows;
+- prose in `config.md` or a scheduled prompt that already describes a split ("three division
+  tables: APAC, Public Sector, Commercial").
 
-If it is, find the field (often on the Account rather than the deal — `Account.Division__c`, say)
-and its values, and record it on the opportunities object in `field-map.json`:
+Then ask (as a card, CONVENTIONS §3b), naming anything you found:
+
+> How does the team split its pipeline: by region, division or sector?
+> - **Tagged in the CRM.** A field on the account or deal, e.g. `Account.Division__c` with
+>   APAC / US Public Sector / Commercial *(name the field you found)*.
+> - **By who owns the deal.** Each person covers a territory, and the split follows the owner.
+> - **We don't split it.**
+> - *(Other: they describe it.)*
+
+Record the answer and do the follow-up for that answer:
+
+| Answer | `segment_split:` | Then |
+|---|---|---|
+| Tagged in the CRM | `crm` | Map the field (below), fill the column once, offer the forecast's segment tables |
+| By owner | `owner` | Fill `territory` on each active `00-Config/team` row, confirming each one with them, and offer the segment tables |
+| Not at all | `none` | Nothing else. Forecasts won't offer segment tables |
+| They'd *like* to split but it isn't recorded anywhere | `owner` if territories by person fit, otherwise `none` | Say the dependable fix is a field in the CRM that their admin adds. Note what they want in the checklist `notes` so a later session can offer it once the field exists |
+
+For **`crm`**, record the field on the opportunities object in `field-map.json`:
 
 ```json
 "segment_field": "Account.Division__c",
@@ -442,10 +470,14 @@ and its values, and record it on the opportunities object in `field-map.json`:
 ```
 
 `segment_labels` is display only; `segment_order` is the order the forecast's tables appear in.
-The tag is used **as recorded** — never reclassified by geography or account name — so show them a
-handful of tagged accounts and let them notice anything odd; the fix for an odd tag is in the CRM.
-Then fill the column once from the reconciliation pull:
+The tag is used **as recorded**. It is never reclassified by geography or account name, so show
+them a handful of tagged accounts and let them spot anything odd. An odd tag gets fixed in the CRM,
+not here. Then fill the column once from the reconciliation pull:
 `crm_sync.py --fill <project> --registry opportunities --json-file snapshot.json`.
+
+Whichever way they split, ask the follow-up straight away: **"Should the forecast show a deal
+table for each one?"** Record `forecast_segment_tables: true | false`, and `forecast_segment_window:`
+if the answer isn't the current quarter (Track 7 has the keys).
 
 ### Module-specific notes
 
@@ -903,6 +935,7 @@ Write the answers as keys under `### Forecast page (forecast-update)` in `config
 
 - forecast_layout: full   # full | numbers_only
 - forecast_by_rep: cards   # cards | notes_only
+- segment_split: unasked   # unasked | none | crm | owner (asked in Track 4, step e)
 - forecast_segment_tables: false   # true | false — needs segment_field in crm-profile/field-map.json
 - forecast_segment_window: quarter   # quarter | month | period
 - forecast_exclude_stages: none   # none, or comma-separated stages kept out of every figure
@@ -953,6 +986,7 @@ Common asks and where they land:
 | "My quota changed" | Track 6; supersede the old goal row, don't overwrite it |
 | "Change the follow-up window / cap" | Edit the rule row; the floors are on by default, so this is a number, not a switch |
 | "Less news in the brief" / "search my whole book daily" | The `news_sweep_*` keys in `config.md` — narrow a group (`off`, a shorter window, a smaller top-N) or widen it (`daily`). `news_sweep_required: false` turns the step off and is said in the Preflight line by its absence |
+| "We split by region now" / "we stopped splitting by division" / "use territories, not the CRM field" | `segment_split:` plus the follow-up in Track 4, step e |
 | "Just numbers on the forecast" / "no by-rep section" / "tables by region" | `forecast_layout: numbers_only`, `forecast_by_rep: notes_only`, `forecast_segment_tables: true` in `config.md`; the last needs `segment_field` (Track 4, step e) |
 | "Stop asking me with cards / start asking with cards" | `approval_style:` in `config.md` — `numbered` or `prompts`; one key, every skill reads it |
 | "Why did the brief draft no follow-ups?" | Almost always an empty activity cache: `activity_sync.py --status`, then a full 90-day ingest and `--lead-touch`. A blank touch date is overdue, never a reason to skip |

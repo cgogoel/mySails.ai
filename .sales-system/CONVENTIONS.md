@@ -721,6 +721,11 @@ object (`Account.Division__c`, say), with optional `segment_labels` for display 
 reclassified — not by geography, not by account name — so a split built on it matches the CRM's
 own reports. A tag that looks wrong is something to raise with the user, not to correct.
 
+Whether a team splits its pipeline at all, and how, is recorded as `segment_split:` in
+`config.md`: `crm` (the tag above), `owner` (the `territory` each person covers on the team
+roster), or `none`. It starts as `unasked`, and **it is asked, never inferred** (§9). Setup asks it,
+the upgrade that adds it asks it, and the forecast asks it before building until someone answers.
+
 ### Verify before you report
 
 **Run a drift check at the top of every brief and every forecast**, before computing anything

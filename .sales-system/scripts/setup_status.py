@@ -71,6 +71,19 @@ def config_has(key):
     return check
 
 
+def config_decided(key, undecided=("unasked", "")):
+    """Like config_has, but a key still holding its 'never asked' placeholder does not
+    count — the placeholder exists precisely so the question gets asked."""
+    def check(root):
+        m = re.search(rf"^\s*[-*]?\s*`?{key}`?\s*:\s*([^#\n]*)", _cfg(root),
+                      re.MULTILINE | re.IGNORECASE)
+        v = (m.group(1).strip().strip("`").lower() if m else "")
+        if m and v not in undecided:
+            return True, f"config.md · {key}: {v[:60]}"
+        return False, ""
+    return check
+
+
 def file_exists(*rel):
     def check(root):
         for r in rel:
@@ -425,6 +438,13 @@ def module_steps(slug):
                       "single-threaded flag has nothing to read, and a flag that never "
                       "fires reports every deal as healthy.",
                       False, registry_rows("opportunity_contacts")))
+        steps.append((f"{slug}-split", "Modules",
+                      f"{label}: record how the pipeline is split",
+                      "By region, division or sector — tagged in the CRM, by the territory "
+                      "each owner covers, or not at all. Asked, never assumed: it decides "
+                      "whether the forecast offers per-region deal tables, and a team that "
+                      "runs its call region by region should not have to discover the "
+                      "option.", True, config_decided("segment_split")))
     # Demand Gen is two halves and only one of them used to get configured. Campaign
     # measurement needs a registry, which the structure step covers. The content half needs
     # to know what this organisation may credibly speak about — and until that was captured

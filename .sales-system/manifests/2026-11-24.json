@@ -9,7 +9,7 @@
     "scripts/engagement.py": "88623ba781ee9381e6adb2c1e5ff279aecd096cc38c4cb5758769b99e98d5c86",
     "scripts/floor_check.py": "29cd90f82e2dd501b6667833d4bcf73ce384284f5a7174aa8959703ee3c77c5d",
     "scripts/forecast_dashboard.py": "2fa98378f52dbecd81895f1e4282ca28dff2aa2ca6f4c50085d004d7ba9d09f4",
-    "scripts/forecast_payload.py": "0d80e4b7323ea67cca296f8ca7970104fe39ca4d4da9d1092e76cf274bf4bd7d",
+    "scripts/forecast_payload.py": "1af836af41a43f2257f1c2d7671a16efc921cd386d1dd3f52cf2f37813c57641",
     "scripts/fx.py": "e64e54ef89be59c2cadc8f7a01633b38739fc1a7372c88ce3ab79dd58a1c6981",
     "scripts/ingest_gmail.py": "75a04ca746a210f58df7eaf01506db6f3e876d8a6e37db8122c934aa16baa7d9",
     "scripts/make_template.py": "93abb9ba55ee52271d116ff5f4c94fc1e98ac71ef271ee36c46607c940433abf",
@@ -17,7 +17,7 @@
     "scripts/partner_conflict.py": "b4ce155717f8a8296e142dc35536195738f64f155e5d7c3dbdfc6755e714aec2",
     "scripts/quote.py": "75aa8a5c380c0e2d4f7fffa8a1e48e947f2064c7bb1362b78613d038f0d0d33b",
     "scripts/run_integrity.py": "35f290ca746e0fad9b5047dda98d98d5e82ecda4e2994061fba2b4b75ac8e79b",
-    "scripts/setup_status.py": "d4a403234181434b35927d4ae48975efa27f4cac49966bac387d1b7909ce825b",
+    "scripts/setup_status.py": "261ca766b974a7ff8a1740bece77afea3d6fcdd08cb80257263f007579d6780c",
     "scripts/sheetstyle.py": "027a07cdfa937eda2fdc1219f6b1606b72b48c1b9e7f3ebe8bfe795bcc01a94b",
     "schemas/campaigns.json": "22671a206fb16fd7c5f117c1d757169f3a1a5c2a9b0df6ebbecaeb6d6388260d",
     "schemas/commitments.json": "9d678f11cc3cf2d1c810b0547e95529a6c624b834b7af8d1fb4a808bcd328291",
@@ -45,9 +45,9 @@
     "schemas/task_rules.json": "474784de219c91079d6e57eb20ca3bb42f956bd3f4a1bdb87a63f23708840358",
     "schemas/tasks.json": "92392a011f61c9efac300bdb62084e37c68f2dd95ed72f3660606927b00dfbee",
     "schemas/team.json": "666d4e841ca2a7c65fccfa59fac8dbc95a46220e173a93430afff9c1b9b22982",
-    "CONVENTIONS.md": "a821d7f5aabfb727ae952f723c02cc01e614ac6fc1b04a2b5717a91ed5a65b39",
+    "CONVENTIONS.md": "f3c7f26cf8899041ffe29e625a4a663519b262dbe42abba58cd4661fed0ec34e",
     "VERSION.json": "defbdfc3d1e3e0ad1a648c85a50e886029757d5f1d1897f316aafa6879223869",
     "find_scripts.py": "13c6d125c87f995f1f5c3efcf48e5c81d08fbed21fccc213a40e8e78d5ef967b",
-    "CHANGELOG.md": "6cdfb422752801d96203e6f41aaabd28a1cfba7e02976da517e67fc2f7e6e487"
+    "CHANGELOG.md": "88819cd2ae7382bc0c8b7d6d9739f10dcd5e9a0cbe76a3cc227000d89e31e8ea"
   }
 }

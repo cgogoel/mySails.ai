@@ -51,6 +51,7 @@ import csvguard as G  # noqa: E402
 DEFAULTS = {
     "forecast_layout": "full",
     "forecast_by_rep": "cards",
+    "segment_split": "unasked",
     "forecast_segment_tables": "false",
     "forecast_segment_window": "quarter",
     "forecast_exclude_stages": "none",
@@ -59,6 +60,8 @@ KEY_ORDER = list(DEFAULTS)
 CONFIG_NOTES = {
     "forecast_layout": "full | numbers_only",
     "forecast_by_rep": "cards | notes_only",
+    "segment_split": "unasked | none | crm | owner — how the team splits its pipeline "
+                     "by region, division or sector; ask, never guess",
     "forecast_segment_tables": "true | false — needs segment_field in crm-profile/field-map.json",
     "forecast_segment_window": "quarter | month | period",
     "forecast_exclude_stages": "none, or comma-separated stages kept out of every figure",
@@ -66,9 +69,29 @@ CONFIG_NOTES = {
 ALLOWED = {
     "forecast_layout": {"full", "numbers_only"},
     "forecast_by_rep": {"cards", "notes_only"},
+    "segment_split": {"unasked", "none", "crm", "owner"},
     "forecast_segment_window": {"quarter", "month", "period"},
 }
 YES = {"yes", "true", "1", "y", "on"}
+
+
+# How a team splits its pipeline is a fact about the team, and it has never been
+# recorded until someone asks. `unasked` is therefore the default rather than `none`:
+# a default of `none` would read as "they don't split it" when nobody ever found out,
+# and the forecast would quietly never offer the tables (CONVENTIONS §9).
+SPLIT_QUESTION = ("How does the team split its pipeline — by region, division or sector? "
+                  "Tagged on the account or deal in the CRM (crm), by the territory each "
+                  "owner covers in 00-Config/team (owner), or not at all (none)?")
+
+
+def pending_questions(root):
+    """Decisions this script needs that nobody has made yet. The upgrade and the setup
+    dashboard print these every time until they are answered, not only on the run that
+    added the key."""
+    try:
+        return [SPLIT_QUESTION] if cfg(root, "segment_split") == "unasked" else []
+    except SystemExit:
+        return []
 
 
 def config_value(root, key, default=""):
@@ -511,7 +534,42 @@ def build(root, as_of, cadence, artifact=""):
 
     # -------------------------------------------------- segment tables
     segment_tables = []
-    if seg_on:
+    split = cfg(root, "segment_split")
+    if split == "unasked":
+        report["notes"].append("ASK: the pipeline split has never been recorded. "
+                               + SPLIT_QUESTION + " Record the answer as segment_split: "
+                               "in config.md.")
+        needs_human = True
+        if seg_on and (opp_map.get("segment_field")
+                       or (opp_map.get("fields") or {}).get("segment")):
+            # Tables switched on and a CRM tag mapped are two recorded decisions that
+            # together say 'crm'. Build from them, and still ask to record it.
+            split = "crm"
+        elif seg_on:
+            report["notes"].append("forecast_segment_tables is on, but with the split "
+                                   "unrecorded there is nothing to split by — no "
+                                   "segment tables built.")
+            seg_on = False
+    if seg_on and split == "none":
+        report["notes"].append("forecast_segment_tables is on but segment_split is none — "
+                               "no segment tables built. One of the two is wrong; ask.")
+        needs_human = True
+        seg_on = False
+    if seg_on and split == "owner":
+        terr = owner_territories(root)
+        if not terr:
+            report["notes"].append("segment_split is owner, but no active row in "
+                                   "00-Config/team has a territory — no segment tables "
+                                   "built. Fill territory per person.")
+            needs_human = True
+        else:
+            for r in live:
+                r["segment"] = terr.get((r.get("owner") or "").strip().lower(), "")
+            ws, we, wl = window(as_of, sm, seg_kind)
+            segment_tables = build_segments(live, {"segment_order": sorted(set(terr.values()))},
+                                            ws, we, wl, as_of, report,
+                                            stage_order(root, schema))
+    elif seg_on:
         field = opp_map.get("segment_field") or (opp_map.get("fields") or {}).get("segment")
         if not field:
             report["notes"].append(
@@ -622,6 +680,25 @@ def build(root, as_of, cadence, artifact=""):
     if report["unconverted"] or report["untagged"]:
         needs_human = True
     return payload, needs_human
+
+
+def owner_territories(root):
+    """owner name (and CRM user id) -> territory, from the active rows of the team
+    roster. Used when a team splits its pipeline by who covers what rather than by a tag
+    on the account. Deals whose owner has no territory land under Untagged and are named
+    in the report — a split that silently drops a rep's deals is worse than none."""
+    _, rows, _ = read_registry(root, "team")
+    out = {}
+    for t in rows:
+        if (t.get("active") or "true").strip().lower() in ("false", "no", "0", "n"):
+            continue
+        terr = (t.get("territory") or "").strip()
+        if not terr:
+            continue
+        for k in (t.get("name"), t.get("crm_user_id")):
+            if (k or "").strip():
+                out[k.strip().lower()] = terr
+    return out
 
 
 def schema_cols(schema):
@@ -1006,13 +1083,18 @@ def main():
             print("no 00-Config/config.md")
             return 2
         if a.check_config or a.dry_run:
-            print(("missing: " + ", ".join(miss)) if miss else "all forecast_* keys present")
+            print(("missing: " + ", ".join(miss)) if miss else "all forecast keys present")
             for k in KEY_ORDER:
                 if k not in (miss or []):
                     cfg(root, k)   # raises on a value that is not allowed
-            return 1 if miss else 0
+            unasked = "segment_split" in (miss or []) or cfg(root, "segment_split") == "unasked"
+            if unasked:
+                print("ASK: " + SPLIT_QUESTION)
+            return 1 if miss or unasked else 0
         added = add_config_keys(root)
         print(("added " + ", ".join(added)) if added else "nothing to add")
+        if cfg(root, "segment_split") == "unasked":
+            print("ASK: " + SPLIT_QUESTION)
         return 0
 
     if a.snapshot_row:

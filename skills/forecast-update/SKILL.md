@@ -61,9 +61,28 @@ forecast" means something only to whoever ran it.
    |---|---|---|
    | `forecast_layout` | `full` · `numbers_only` | `full` |
    | `forecast_by_rep` | `cards` · `notes_only` | `cards` |
+   | `segment_split` | `unasked` · `none` · `crm` · `owner` | `unasked` |
    | `forecast_segment_tables` | `true` · `false` | `false` |
    | `forecast_segment_window` | `quarter` · `month` · `period` | `quarter` |
    | `forecast_exclude_stages` | `none`, or stages kept out of every figure | `none` |
+
+   **If `segment_split` is `unasked` (or missing), ask before building.** How the team splits its
+   pipeline has never been recorded, and it decides whether this forecast should carry a deal
+   table per region or division. Ask once, as a card:
+
+   > How does the team split its pipeline: by region, division or sector? Tagged in the CRM
+   > (name any field you can see, e.g. `Account.Division__c`) · By the territory each owner
+   > covers · We don't split it
+
+   Then ask whether the forecast should show a table for each. Record `segment_split:` and
+   `forecast_segment_tables:` in `config.md`, and do the follow-up from `configure-project`
+   Track 4, step e (map the CRM field, or fill `territory` on the team roster). **Never infer the
+   split** from account names, countries or owners. In an unattended run nobody can answer: build
+   without segment tables, put the question at the top of what you tell the user, and add it to
+   the snapshot `notes`. `forecast_payload.py` prints `ASK:` and exits 1 until it is answered.
+
+   With `segment_split: owner` the tables group deals by the owner's `territory` in
+   `00-Config/team`. Deals whose owner has no territory are listed under Untagged, never dropped.
 
    A missing key means its default; `python3 "$S/forecast_payload.py" --check-config <project>`
    says which are missing and refuses a value it does not know. **These keys decide the page, not
@@ -439,7 +458,9 @@ reason, not in an engagement ranking built for a different motion.
 
 ### Segment tables — where `forecast_segment_tables: true`
 
-One table per value of the CRM's segment tag (`segment_field` in `crm-profile/field-map.json`), each
+One table per value of the split recorded in `segment_split:`: the CRM's segment tag
+(`segment_field` in `crm-profile/field-map.json`) for `crm`, or the owner's `territory` on the team
+roster for `owner`. Each table is
 an **inventory** of the open deals closing in the window `forecast_segment_window:` names —
 `quarter` (the current fiscal quarter, the usual one), `month`, or `period` (the fiscal year).
 **Every type is in it**: new business, renewals, expansion. A regional or sector lead runs their part

@@ -49,6 +49,13 @@ card to lose the by-rep row, and splice three division tables into the HTML befo
   `forecast-snapshots` name is pointed at it, and `csvguard --check-all` renames a lone old file;
   where both exist it stops and asks.
 - **`forecast_exclude_stages`** keeps a stage (a pre-pipeline "Pursuit", say) out of every figure.
+- **The system now asks how your team splits its pipeline.** The answer is recorded as
+  `segment_split:`: `crm` (a region, division or sector field in the CRM), `owner` (the
+  `territory` each person covers on the team roster), or `none`. It starts `unasked`, and setup,
+  `update-system` and the forecast each ask until it is answered. Before asking they look for an
+  existing division or region field, roster territories, or a split already described in your
+  config, and offer what they find, but they never record the answer on their own. The setup
+  dashboard has a required step for it under Opportunities.
 
 **What this means for you:** nothing changes on the page until you change a key — the defaults are
 today's layout. If your `config.md` describes a numbers-only page or division tables in prose, set

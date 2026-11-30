@@ -603,11 +603,14 @@ CONFIG_KEY_OWNERS = [
      "the daily brief's news sweep is a required step; these keys say what it covers",
      "The daily brief's news sweep is now a required step; change these keys to narrow "
      "it, or set news_sweep_required: false."),
-    ("forecast_payload", "forecast_*", "2026-11-24",
-     "the forecast page's layout, by-owner section and segment tables; the defaults "
-     "reproduce the page you already have",
-     "The defaults reproduce the forecast page you already had. If your config describes "
-     "a numbers-only page, no by-owner section or division tables in prose, set "
+    ("forecast_payload", "forecast page and segment_split", "2026-11-24",
+     "the forecast page's layout, by-owner section and segment tables, and how the team "
+     "splits its pipeline; the defaults reproduce the page you already have",
+     "The defaults reproduce the forecast page you already had. segment_split is "
+     "'unasked': ASK the user how the team splits its pipeline — by region, division or "
+     "sector tagged in the CRM (crm), by the territory each owner covers (owner), or not "
+     "at all (none) — and record it; never infer it. If your config describes a "
+     "numbers-only page, no by-owner section or division tables in prose, set "
      "forecast_layout: numbers_only, forecast_by_rep: notes_only and "
      "forecast_segment_tables: true — prose does not switch them."),
 ]
@@ -632,8 +635,8 @@ def config_keys(src, project, do_apply):
     rewritten — that is how one folder's news sweep vanished for three weeks. A key in
     config.md survives that, and the user can see and change it. So the upgrade adds any
     missing key, with its default, under its own heading; it never rewrites one present.
-    The news_sweep_* keys arrived with template 2026-11-16, the forecast_* keys with
-    2026-11-24."""
+    The news_sweep_* keys arrived with template 2026-11-16, the forecast_* keys and
+    segment_split with 2026-11-24."""
     rc = 0
     for name, pattern, since, why, after in CONFIG_KEY_OWNERS:
         M = _load(src, name)
@@ -644,6 +647,12 @@ def config_keys(src, project, do_apply):
             print(f"\n  config: no 00-Config/config.md — configure-project writes the "
                   f"{pattern} keys when it creates one.")
             return 0
+        for q in ([] if (miss and do_apply) else  # printed after the keys are added
+                  M.pending_questions(project) if hasattr(M, "pending_questions") else []):
+            # Printed until answered: a key added on one upgrade and never asked about is
+            # the same as no key.
+            print(f"\n  ASK THE USER: {q} Record the answer in config.md.")
+            rc = rc or 1
         if not miss:
             continue
         if not do_apply:
@@ -652,6 +661,8 @@ def config_keys(src, project, do_apply):
             rc = 1
             continue
         M.add_config_keys(project)
+        for q in (M.pending_questions(project) if hasattr(M, "pending_questions") else []):
+            print(f"\n  ASK THE USER: {q} Record the answer in config.md.")
         print(f"\n  config: added {len(miss)} {pattern} key(s) to 00-Config/config.md with "
               f"their defaults ({', '.join(miss)}). {after}")
     return rc
