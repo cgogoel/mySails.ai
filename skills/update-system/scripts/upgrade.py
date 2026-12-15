@@ -600,9 +600,12 @@ def report(src, dst, actions, has_baseline, project, legacy=()):
 # Scripts that own config keys, what the keys are called, and what adding them means.
 CONFIG_KEY_OWNERS = [
     ("market_sweep", "news_sweep_*", "2026-11-16",
-     "the daily brief's news sweep is a required step; these keys say what it covers",
-     "The daily brief's news sweep is now a required step; change these keys to narrow "
-     "it, or set news_sweep_required: false."),
+     "the daily brief's news sweep is a required step; these keys say what it covers, how "
+     "many searches a run it may plan, and how often each relationship is searched",
+     "The daily brief's news sweep plans at most news_sweep_budget searches a run and "
+     "searches each account on a cadence set by the relationship (news_sweep_cadence); "
+     "due accounts beyond the budget are queued, not gaps. Run market_sweep.py --status "
+     "and tell the user what the book needs a run at these cadences."),
     ("forecast_payload", "forecast page and segment_split", "2026-11-24",
      "the forecast page's layout, by-owner section and segment tables, and how the team "
      "splits its pipeline; the defaults reproduce the page you already have",

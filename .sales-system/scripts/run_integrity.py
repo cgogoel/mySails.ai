@@ -193,7 +193,9 @@ def tripwires(root, today, gaps_out=None):
         od = []
         out.append(f"news sweep overdue check failed: {e}")
     if od:
-        out.append(f"news sweep: {len(od)} account(s) not searched in {M.OVERDUE_DAYS}+ days: "
+        out.append(f"news sweep: {len(od)} account(s) behind their search cadence "
+                   f"({M.BEHIND_FACTOR}x or more; the budget is too small for the book — raise "
+                   f"news_sweep_budget or lengthen news_sweep_cadence): "
                    + ", ".join(od[:6]) + (" …" if len(od) > 6 else ""))
     if runs:
         last = runs[-1]
@@ -428,6 +430,8 @@ def evaluate(root, run):
                + ", ".join(f"{(c.get(g) or {}).get('searched', 0)} {g}"
                            for g in ("competitors", "customers", "prospects", "themes")))
         parts.append(bit)
+        for w in sw.get("warnings") or []:
+            parts.append(f"news sweep warning: {w}")
         gaps = sw.get("gaps") or {}
         if gaps and "market_sweep" in req:
             n = sum(len(v) for v in gaps.values())

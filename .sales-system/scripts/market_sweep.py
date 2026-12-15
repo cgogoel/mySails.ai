@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-market_sweep.py — the daily brief's news sweep, planned and evidenced.
+market_sweep.py — the daily brief's news sweep, planned, bounded and evidenced.
 
 From 2026-10-29 to 2026-11-16 one live folder's daily brief carried no web news and no
 newsletter summaries, and nothing noticed. Three causes, each closed here:
@@ -17,15 +17,43 @@ newsletter summaries, and nothing noticed. Three causes, each closed here:
      watchlist's Newsletter (and mail-delivered Feed) senders, with no category filter.
   3. The search budget left out what the user watches. Competitors were never searched,
      nor customers outside the renewal window, nor most prospects. `--plan` builds four
-     groups — competitors (all, every run), customers and prospects (a daily tier plus a
-     weekday rotation that covers everyone weekly), and market themes — and `--begin`
-     (through `overdue()`) flags any account not searched in 7 days.
+     groups — competitors, customers, prospects and market themes.
+
+0.18.0 (template 2026-12-15) bounded it. The 0.16.0 plan put every account in a daily
+tier, a weekday hash rotation, or an `overdue` tier; anything a run did not reach became
+overdue and joined the next plan, so the plan grew with the backlog. In one folder with
+548 prospect accounts (391 of them never-contacted leads) it reached 300+ searches a run
+against a realistic 30–40, every unsearched item was a GAP, and the brief FAILED every
+day — a failure that said only "the book is bigger than the budget". Now:
+
+  * Every customer and prospect account gets a RELATIONSHIP CLASS from what the folder
+    already holds (an open deal and how near its close date is, a contract and how near
+    its renewal is, and for lead-only companies the lead registry's own touch fields:
+    replied, reached and waiting, reached and gone cold, never contacted). Each class has
+    a CADENCE in days (`news_sweep_cadence`), and any class can be `off`.
+  * Competitors and Daily/Weekly watchlist themes are on cadences too.
+  * A small HARD tier is always planned, budget or not: an account with a meeting today,
+    and an account whose close date or renewal is within IMMINENT_DAYS once its last
+    search is `news_sweep_window_days` old. Every search already looks back that window,
+    so this is continuous coverage — no news on an imminent deal is ever missed — without
+    re-reading the same three days daily. (Searching them every run is what made a
+    quarter-end cluster of 25 closes eat the whole budget for two weeks in simulation.)
+    Everything else is a candidate once its cadence has elapsed, scored (days since last
+    searched / cadence) x class weight, and the plan takes the highest scores until the
+    run's total reaches `news_sweep_budget`.
+  * Due items beyond the budget are QUEUED — listed in the plan, never gaps. Their score
+    keeps rising, so they come first on a later run.
+  * `--begin`'s tripwire (overdue()) names only accounts at BEHIND_FACTOR x their cadence:
+    the budget is genuinely too small for the book. `--plan` says how many searches a run
+    the book needs at the configured cadences, so the fix (a bigger budget, a longer
+    cadence, a class off) is visible before anything falls behind.
 
 Commands:
 
   --plan    <project> [--meeting NAME ...] [--today D] [--json]
             What to read and search this run. Writes cache/market-sweep-plan.json so
-            --record can compare what was done against what was due.
+            --record can compare what was done against what was due. The plan's `queue`
+            key (top level, not inside `groups`) holds the queued and not-yet-due items.
   --record  <project> --json <payload.json | -> [--today D]
             The evidence. Payload (all keys optional except `searched`):
               {"newsletters": {"issues_read": 3, "senders": ["news@x.com"], "kept": 1},
@@ -37,9 +65,10 @@ Commands:
                "kept": {"customers": 0, "prospects": 1, "competitors": 0, "themes": 0},
                "signals_logged": ["SIG-0042"]}
             Stores the run, advances last-searched per account, stamps last_checked on
-            every watchlist row swept, and prints the coverage line.
+            every watchlist row swept, and prints the coverage line. A queued item is not
+            expected back and is never a gap.
   --line    <project>         the coverage line of the latest record
-  --status  <project> [--json]  accounts overdue (not searched in 7 days), last run
+  --status  <project> [--json]  budget, queue, accounts behind their cadence, last run
 
 Exit codes: 0 ok; 1 --record found plan items not covered (recorded anyway, reported as
 gaps, and run_integrity fails the run on them); 2 usage.
@@ -52,6 +81,11 @@ Config (00-Config/config.md, flat keys, all optional — defaults shown):
   news_sweep_prospect_close_days: 60   news_sweep_prospect_top_n: 10
   news_sweep_quiet_morning: coverage_line   (coverage_line | silent)
   news_sweep_content_lens: label            (label | off)
+  news_sweep_lead_statuses_excluded: passed to partner   (comma-separated lead statuses)
+  news_sweep_budget: 30                     (web searches per run, all groups)
+  news_sweep_cadence: competitor=2, closing=3, renewing=7, top_deal=3, past_close=3,
+                      deal=7, engaged=7, customer=14, waiting=14, cold=30, new=45
+                      (days between searches per class; `off` leaves a class out)
 """
 
 import argparse
@@ -60,6 +94,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -68,10 +103,12 @@ import activity_sync as A  # noqa: E402
 
 RECORD = "market-sweep.json"
 PLAN = "market-sweep-plan.json"
-OVERDUE_DAYS = 7
 GROUPS = ("competitors", "customers", "prospects", "themes")
 LABEL = {"competitors": "competitors", "customers": "customers", "prospects": "prospects",
          "themes": "market themes"}
+
+CADENCE_DEFAULT = ("competitor=2, closing=3, renewing=7, top_deal=3, past_close=3, deal=7, "
+                   "engaged=7, customer=14, waiting=14, cold=30, new=45")
 
 DEFAULTS = {
     "news_sweep_required": "true",
@@ -86,6 +123,9 @@ DEFAULTS = {
     "news_sweep_prospect_top_n": "10",
     "news_sweep_quiet_morning": "coverage_line",
     "news_sweep_content_lens": "label",
+    "news_sweep_lead_statuses_excluded": "passed to partner",
+    "news_sweep_budget": "30",
+    "news_sweep_cadence": CADENCE_DEFAULT,
 }
 # The order configure-project writes them and update-system adds them in.
 KEY_ORDER = list(DEFAULTS)
@@ -96,6 +136,28 @@ ACCOUNT_KINDS = {"account", "prospect"}
 CLOSED_RENEWAL = {"churned", "renewed", "auto-renewed"}
 LEAD_OUT = {"disqualified", "do not contact", "junk", "customer or partner"}
 YES = {"yes", "true", "1", "y", "on"}
+
+# ---- the budgeted, relationship-aware rotation (0.18.0)
+#
+# Classes, highest weight first. The weight only orders candidates that are already due;
+# it never makes an account due sooner. Cadences come from `news_sweep_cadence`; the two
+# watchlist classes take theirs from the watchlist row (Daily 1, Weekly 7, Monthly 30).
+CLASS_WEIGHT = {"imminent": 2.0, "competitor": 1.5, "closing": 1.4, "renewing": 1.3, "top_deal": 1.3,
+                "deal": 1.3, "engaged": 1.3, "theme": 1.2, "customer": 1.2, "watch": 1.1,
+                "past_close": 1.0, "waiting": 1.0, "cold": 0.8, "new": 0.6}
+CLASS_LABEL = {"imminent": "close or renewal inside 14 days", "competitor": "competitor", "closing": "deal closing soon",
+               "renewing": "renewal in window", "top_deal": "top deal by amount",
+               "deal": "open deal", "engaged": "lead replied", "theme": "watched theme",
+               "customer": "customer", "watch": "watchlist account",
+               "past_close": "close date passed", "waiting": "reached, awaiting reply",
+               "cold": "reached, gone cold", "new": "never contacted"}
+ROW_CADENCE = {"daily": 1, "weekly": 7, "monthly": 30, "quarterly": 90}
+IMMINENT_DAYS = 14    # a close or renewal this near is never left uncovered, budget or not
+ENGAGED_DAYS = 60     # an inbound reply within this many days makes a lead "engaged"
+WAITING_DAYS = 45     # an outbound touch within this many days, no reply: "waiting"
+BEHIND_FACTOR = 2     # --begin trips on accounts at this multiple of their cadence
+ENGAGED_STATUSES = {"engaged", "qualified", "replied to sequence"}
+SEQUENCE_STATUSES = {"in sequence"}   # a cadence tool is touching them: reached, waiting
 
 # Terms that make a company-name query a news query rather than a homepage lookup.
 LOOK_FOR = {
@@ -138,6 +200,37 @@ def required(root):
     return cfg_bool(root, "news_sweep_required")
 
 
+def parse_cadences(raw):
+    """`deal=7, new=off` -> {"deal": 7, "new": None, ...}. Every class in CADENCE_DEFAULT
+    is present; a folder whose string predates a class gets that class's default, so a
+    cadence line written for 0.16's prototype keeps working. None means off."""
+    out = {}
+    for part in (raw or "").split(","):
+        if "=" not in part:
+            continue
+        k, v = (x.strip().lower() for x in part.split("=", 1))
+        if v in ("off", "none", "never", "0"):
+            out[k] = None
+            continue
+        try:
+            out[k] = max(1, int(v))
+        except ValueError:
+            pass
+    for part in CADENCE_DEFAULT.split(","):
+        k, v = part.split("=")
+        out.setdefault(k.strip(), int(v))
+    return out
+
+
+def cadences(root):
+    return parse_cadences(cfg(root, "news_sweep_cadence"))
+
+
+def excluded_lead_statuses(root):
+    return {x.strip().lower() for x in cfg(root, "news_sweep_lead_statuses_excluded").split(",")
+            if x.strip()}
+
+
 # ---------------------------------------------------------------------- helpers
 
 def now():
@@ -154,8 +247,8 @@ def D(v):
 
 def norm(name):
     """Account key: the name a human would recognise as the same organisation.
-    Rotation and last-searched are kept per account, not per record — one account with
-    three deals and two leads is one search, on one weekday."""
+    Cadence and last-searched are kept per account, not per record — one account with
+    three deals and two leads is one search."""
     s = (name or "").lower()
     s = re.sub(r"\(.*?\)", " ", s)
     s = re.sub(r"[^a-z0-9& ]+", " ", s)
@@ -164,8 +257,9 @@ def norm(name):
 
 
 def slot_of(key, n):
-    """Stable, even weekday slot. sha1 rather than hash(): Python salts str hashes per
-    process, and a rotation that reshuffles every run is not a rotation."""
+    """Stable, even hash bucket — the tie-break between equally due candidates. sha1
+    rather than hash(): Python salts str hashes per process, and an order that reshuffles
+    every run is not an order."""
     return int(hashlib.sha1(key.encode("utf-8")).hexdigest(), 16) % n
 
 
@@ -180,7 +274,7 @@ def getter(i):
 
 
 def brief_slots(root):
-    """The brief's weekdays in order (Mon=0). The rotation spreads accounts across them."""
+    """The brief's weekdays in order (Mon=0)."""
     try:
         import run_integrity as R
         return sorted(R.brief_days(root))
@@ -281,55 +375,118 @@ def watch_rows(root):
     return out, bool(i)
 
 
+def lead_class(states, today):
+    """The relationship at a lead-only company, from every live lead there.
+    states: (status, last_outbound, last_inbound) — the lead registry's own touch fields,
+    which activity_sync --lead-touch writes. Most recent evidence wins:
+      engaged  a reply within ENGAGED_DAYS, or a status that says they replied
+      waiting  we reached out within WAITING_DAYS (or a sequence is running), no reply
+      new      never an outbound, and every lead still New or blank
+      cold     everything else: reached once, gone quiet."""
+    ins = [s[2] for s in states if s[2]]
+    outs = [s[1] for s in states if s[1]]
+    if ins and (today - max(ins)).days <= ENGAGED_DAYS:
+        return "engaged"
+    if any(s[0] in ENGAGED_STATUSES for s in states):
+        return "engaged"
+    if outs and (today - max(outs)).days <= WAITING_DAYS:
+        return "waiting"
+    if any(s[0] in SEQUENCE_STATUSES for s in states):
+        return "waiting"
+    if not outs and not ins and all(s[0] in ("new", "") for s in states):
+        return "new"
+    return "cold"
+
+
+def score_of(age, since_first, cadence, cls):
+    """How overdue a candidate is, relative to its cadence, weighted by class. A
+    never-searched account counts from the sweep's first run, floored at its cadence — so
+    the whole book is not "due" by an unbounded amount the day the sweep is installed."""
+    eff = age if age is not None else max(cadence, since_first if since_first is not None
+                                          else cadence)
+    return eff, eff / cadence * CLASS_WEIGHT.get(cls, 1.0)
+
+
+def pick_budget(cands, room):
+    """cands: (score, tiebreak, group, item). Highest score first, stable tiebreak.
+    Returns (picked, queued)."""
+    cands = sorted(cands, key=lambda x: (-x[0], x[1]))
+    room = max(0, room)
+    return cands[:room], cands[room:]
+
+
 def build(root, today, meeting_names=()):
-    """The four groups. Each entry: key, name, ids (records it stands for), tier
-    (daily | rotation | overdue), reason."""
-    slots = brief_slots(root)
-    wd = today.weekday()
-    pos = slots.index(wd) if wd in slots else None
+    """The four groups and the queue.
+
+    groups[gk]: the items planned this run. Each: key, name, ids (records it stands for),
+    tier (daily = always searched | rotation = due, within the budget), class, reason, query.
+    queue: {"budget", "planned", "hard", "need_per_run", "queued": [...], "not_due": [...],
+    "off": {class: n}} — queued items are due but beyond the budget, not_due ones were
+    searched more recently than their cadence. Neither is a gap."""
     meet = meetings_today(root, today, meeting_names)
     rec = load_record(root)
     last = rec.get("last_searched", {})
     first = D(rec.get("first_run"))
-
-    def overdue(gk, key):
-        """Not searched in more than OVERDUE_DAYS — searched exactly a week ago is the
-        rotation coming round, not a miss. Never searched counts only once the sweep has
-        been recording that long — the first week after upgrading is the rotation's first
-        lap, not a backlog."""
-        ls = D(last.get(f"{gk}:{key}"))
-        if ls:
-            return (today - ls).days > OVERDUE_DAYS
-        return bool(first and (today - first).days > OVERDUE_DAYS)
-
-    def tier_of(gk, key, daily_reason, mode):
-        if mode == "daily":
-            return "daily", "searched daily (config)"
-        if daily_reason:
-            return "daily", daily_reason
-        if overdue(gk, key):
-            return "overdue", f"not searched in {OVERDUE_DAYS}+ days"
-        n = len(slots)
-        if pos is not None and slot_of(key, n) == pos:
-            return "rotation", "today's rotation"
-        return None, ""
+    since_first = (today - first).days if first else None
+    cad = cadences(root)
+    budget = cfg_int(root, "news_sweep_budget")
+    runs_per_week = max(1, len(brief_slots(root)))
+    window = max(1, cfg_int(root, "news_sweep_window_days"))
 
     wl, has_wl = watch_rows(root)
     lens_mode = cfg(root, "news_sweep_content_lens").lower()
     groups = {g: [] for g in GROUPS}
+    cands, notdue, off, need = [], [], Counter(), [0.0]
 
-    # ---- competitors: every row, every run
+    def consider(gk, k, name, ids, cls, cadence, hard_reason, query, extra=None,
+                 forced=""):
+        """Route one item: hard tier, not due, off, or a scored candidate. `forced` (an
+        imminent close or renewal) joins the hard tier whenever it is due on its cadence."""
+        item = {"key": k, "name": name, "ids": ids, "class": cls, "query": query}
+        item.update(extra or {})
+        if hard_reason:
+            item.update(tier="daily", reason=hard_reason)
+            groups[gk].append(item)
+            return
+        if cadence is None:
+            off[cls] += 1
+            return
+        # Searches a run this item needs, at most one: a 1-day cadence on a weekday brief
+        # is one search a run, not 1.4.
+        need[0] += min(1.0, 7.0 / runs_per_week / cadence)
+        ls = D(last.get(f"{gk}:{k}"))
+        age = (today - ls).days if ls else None
+        item.update(age=age, cadence=cadence)
+        if forced and (age is None or age >= cadence):
+            seen = f"last searched {age}d ago" if age is not None else "never searched"
+            item.update(tier="daily", reason=f"{forced}; {seen}, covered every {cadence}d")
+            groups[gk].append(item)
+            return
+        # An imminent item is also a candidate from the day after its last search, so the
+        # budget's spare room spreads a cluster of them across runs instead of all of them
+        # coming due — and forced — on the same day.
+        early = 1 if forced else cadence
+        if age is not None and age < early:
+            item.update(tier="not_due",
+                        reason=f"next due {(ls + timedelta(days=cadence)).isoformat()}")
+            notdue.append((gk, item))
+            return
+        eff, score = score_of(age, since_first, cadence, cls)
+        item["score"] = round(score, 2)
+        item["eff_age"] = eff
+        cands.append((score, slot_of(f"{gk}:{k}", 9973), gk, item))
+
+    # ---- competitors: every row, on the competitor cadence (default every run)
     if cfg(root, "news_sweep_competitors").lower() != "off":
         i, rs = rows(root, "04-Competitors/competitors.csv")
         g = getter(i)
         for r in rs:
             if not g(r, "name"):
                 continue
-            groups["competitors"].append({
-                "key": g(r, "id") or norm(g(r, "name")), "name": g(r, "name"),
-                "aliases": g(r, "aliases"), "ids": [g(r, "id")], "tier": "daily",
-                "reason": "every competitor, every run",
-                "query": f"\"{g(r, 'name')}\" {QUERY_TERMS['competitors']}"})
+            consider("competitors", g(r, "id") or norm(g(r, "name")), g(r, "name"),
+                     [g(r, "id")], "competitor", cad.get("competitor"), "",
+                     f"\"{g(r, 'name')}\" {QUERY_TERMS['competitors']}",
+                     {"aliases": g(r, "aliases")})
 
     # ---- customers: active contracts in renewals (customers registry when renewals is off)
     cust = {}
@@ -361,9 +518,10 @@ def build(root, today, meeting_names=()):
                 c["ids"].append(g(r, "id"))
 
     # ---- prospects: open opportunities (not excluded stages, not renewals, not partners)
-    #      and leads not disqualified
+    #      and leads not disqualified or in an excluded status
     pros = {}
     pmode = cfg(root, "news_sweep_prospects").lower()
+    partners = set()
     if pmode != "off":
         skip = excluded_stages(root)
         renew = renewal_types(root)
@@ -386,26 +544,33 @@ def build(root, today, meeting_names=()):
             close = D(g(r, "close_date"))
             p = pros.setdefault(k, {"name": name, "ids": [], "close": None, "amount": 0.0})
             p["ids"].append(g(r, "id"))
+            p["deal"] = True
             p["amount"] = max(p["amount"], amt)
             if close and (p["close"] is None or close < p["close"]):
                 p["close"] = close
         top = sorted(pros, key=lambda k: -pros[k]["amount"])[:cfg_int(root, "news_sweep_prospect_top_n")]
         top = {k for k in top if pros[k]["amount"] > 0}
+        lead_skip = LEAD_OUT | excluded_lead_statuses(root)
         i, rs = rows(root, "06-Leads/leads.csv")
         g = getter(i)
         for r in rs:
             name = g(r, "company")
             st = g(r, "status").lower()
-            if not name or st in LEAD_OUT or g(r, "converted_opp_id"):
+            if not name or st in lead_skip or g(r, "converted_opp_id"):
                 continue
             k = norm(name)
             if not k or k in cust or k in partners:
                 continue
             p = pros.setdefault(k, {"name": name, "ids": [], "close": None, "amount": 0.0})
             p["ids"].append(g(r, "id"))
+            p.setdefault("leads", []).append(
+                (st, D(g(r, "last_outbound_date")), D(g(r, "last_inbound_date"))))
+    else:
+        top = set()
 
-    # ---- watchlist Account / Prospect rows fold into those groups
-    wl_daily = set()
+    # ---- watchlist Account / Prospect rows fold into those groups. The row's own cadence
+    #      applies when it is shorter than the account's class cadence.
+    wl_cad = {}
     for w in wl:
         if w["kind"] not in ACCOUNT_KINDS:
             continue
@@ -423,53 +588,78 @@ def build(root, today, meeting_names=()):
                 continue
             p = pros.setdefault(k, {"name": name, "ids": [], "close": None, "amount": 0.0})
             p["ids"].append(w["id"])
-        if w["cadence"] == "daily":
-            wl_daily.add(k)
+            p["watch"] = True
+        rc = ROW_CADENCE.get(w["cadence"], 14)
+        wl_cad[k] = min(wl_cad.get(k, rc), rc)
+
+    def with_watch(k, cls, c):
+        """The watchlist row's cadence wins only when it is shorter; an account whose class
+        is off stays off unless the user put it on the watchlist."""
+        wc = wl_cad.get(k)
+        if wc is not None and (c is None or wc < c):
+            return "watch", wc
+        return cls, c
 
     for k, c in sorted(cust.items()):
-        reason = ""
-        if c["end"] and (c["end"] - today).days <= rdays:
-            reason = f"renewal {c['end'].isoformat()} (inside {rdays} days)"
-        elif k in meet:
-            reason = "meeting today"
-        elif k in wl_daily:
-            reason = "watchlist row, cadence Daily"
-        tier, why = tier_of("customers", k, reason, cmode)
-        if tier:
-            groups["customers"].append({"key": k, "name": c["name"], "ids": c["ids"], "tier": tier,
-                                        "reason": why,
-                                        "query": f"\"{c['name']}\" {QUERY_TERMS['customers']}"})
+        hard, forced, cls = "", "", "customer"
+        days = (c["end"] - today).days if c["end"] else None
+        if k in meet:
+            hard = "meeting today"
+        if days is not None and days <= rdays:
+            cls = "renewing"
+        cc = cad.get(cls)
+        if cmode == "daily":
+            cc = 1
+        cls, cc = with_watch(k, cls, cc)
+        if days is not None and days <= IMMINENT_DAYS:
+            forced = f"renewal {c['end'].isoformat()} (inside {IMMINENT_DAYS} days)"
+            cls, cc = "imminent", min(window, cc or window)
+        consider("customers", k, c["name"], c["ids"], cls, cc, hard,
+                 f"\"{c['name']}\" {QUERY_TERMS['customers']}",
+                 {"renewal": c["end"].isoformat() if c["end"] else ""}, forced)
+
     if pmode != "off":
         cdays = cfg_int(root, "news_sweep_prospect_close_days")
         for k, p in sorted(pros.items()):
-            reason = ""
-            if p["close"] and 0 <= (p["close"] - today).days <= cdays:
-                reason = f"closing {p['close'].isoformat()} (inside {cdays} days)"
-            elif p["close"] and p["close"] < today:
-                reason = f"close date {p['close'].isoformat()} already past"
-            elif k in top:
-                reason = "top deals by amount"
-            elif k in meet:
-                reason = "meeting today"
-            elif k in wl_daily:
-                reason = "watchlist row, cadence Daily"
-            tier, why = tier_of("prospects", k, reason, pmode)
-            if tier:
-                groups["prospects"].append({"key": k, "name": p["name"], "ids": p["ids"],
-                                            "tier": tier, "reason": why,
-                                            "query": f"\"{p['name']}\" {QUERY_TERMS['prospects']}"})
+            hard = ""
+            days = (p["close"] - today).days if p["close"] else None
+            if p.get("deal"):
+                if days is not None and 0 <= days <= cdays:
+                    cls = "closing"
+                elif days is not None and days < 0:
+                    cls = "past_close"
+                elif k in top:
+                    cls = "top_deal"
+                else:
+                    cls = "deal"
+            elif p.get("leads"):
+                cls = lead_class(p["leads"], today)
+            else:
+                cls = "watch"           # a watchlist row and nothing else
+            forced = ""
+            if k in meet:
+                hard = "meeting today"
+            cc = cad.get(cls) if cls != "watch" else None
+            if pmode == "daily":
+                cc = 1
+            cls, cc = with_watch(k, cls, cc)
+            if p.get("deal") and days is not None and 0 <= days <= IMMINENT_DAYS:
+                forced = f"closing {p['close'].isoformat()} (inside {IMMINENT_DAYS} days)"
+                cls, cc = "imminent", min(window, cc or window)
+            consider("prospects", k, p["name"], p["ids"], cls, cc, hard,
+                     f"\"{p['name']}\" {QUERY_TERMS['prospects']}",
+                     {"close": p["close"].isoformat() if p["close"] else ""}, forced)
 
-    # ---- market themes: Daily and Weekly subject rows, every run
+    # ---- market themes: Daily and Weekly subject rows, on the row's own cadence
     if cfg_bool(root, "news_sweep_market_themes"):
         for w in wl:
             if w["kind"] not in THEME_KINDS or w["cadence"] not in ("daily", "weekly"):
                 continue
             if w["lens"] == "content" and lens_mode == "off":
                 continue
-            groups["themes"].append({"key": w["id"], "name": w["term"], "ids": [w["id"]],
-                                     "tier": "daily", "lens": w["lens"],
-                                     "reason": f"watchlist {w['kind']}, {w['cadence']}",
-                                     "query": w["term"]})
+            consider("themes", w["id"], w["term"], [w["id"]], "theme",
+                     ROW_CADENCE[w["cadence"]], "", w["term"],
+                     {"lens": w["lens"], "row": f"watchlist {w['kind']}, {w['cadence']}"})
         # A web Feed is a source, not a subject: checked for anything touching the other
         # groups, with a site-restricted search. A mail-delivered Feed is read with the
         # newsletters instead.
@@ -480,12 +670,33 @@ def build(root, today, meeting_names=()):
             if not web or any("@" in s for s in w["sources"]):
                 continue
             sites = " OR ".join("site:" + re.sub(r"^https?://", "", s).split("/")[0] for s in web)
-            groups["themes"].append({"key": w["id"], "name": w["term"], "ids": [w["id"]],
-                                     "tier": "daily", "lens": w["lens"],
-                                     "reason": f"watchlist feed, {w['cadence']}",
-                                     "query": sites})
+            consider("themes", w["id"], w["term"], [w["id"]], "theme",
+                     ROW_CADENCE[w["cadence"]], "", sites,
+                     {"lens": w["lens"], "row": f"watchlist feed, {w['cadence']}"})
 
-    # ---- newsletters: their own query, every Gmail category
+    # ---- the budget: hard items always, then the highest-scoring due candidates
+    hard_n = sum(len(v) for v in groups.values())
+    picked, queued = pick_budget(cands, budget - hard_n)
+    for _, _, gk, item in picked:
+        item["tier"] = "rotation"
+        age = (f"last searched {item['age']}d ago" if item["age"] is not None
+               else "never searched")
+        item["reason"] = (f"due: {age}, cadence {item['cadence']}d "
+                          f"({item.get('row') or CLASS_LABEL.get(item['class'], item['class'])})")
+        groups[gk].append(item)
+    queue = {"budget": budget, "hard": hard_n, "planned": hard_n + len(picked),
+             "need_per_run": round(need[0] + hard_n, 1), "slack": 7 - runs_per_week,
+             "queued": [], "not_due": [],
+             "off": dict(off)}
+    for _, _, gk, item in queued:
+        item["tier"] = "queued"
+        item["reason"] = "due, beyond this run's budget"
+        queue["queued"].append(dict(item, group=gk))
+    for gk, item in notdue:
+        queue["not_due"].append(dict(item, group=gk))
+
+    # ---- newsletters: their own query, every Gmail category (mail, not web searches —
+    #      outside the budget)
     news = {"enabled": cfg_bool(root, "news_sweep_newsletters"), "rows": [], "query": "",
             "since": ""}
     if news["enabled"]:
@@ -504,15 +715,40 @@ def build(root, today, meeting_names=()):
             news["since"] = since.isoformat()
             news["query"] = (f"from:({' OR '.join(dict.fromkeys(senders))}) "
                              f"after:{since.strftime('%Y/%m/%d')}")
-    return groups, news, has_wl
+    return groups, news, has_wl, queue
+
+
+def behind(queue, since_first=None):
+    """Queued items at BEHIND_FACTOR x their cadence or more: the budget is too small for
+    the book at these cadences. A never-searched item counts from the sweep's first run.
+    The days a week with no brief are allowed on top — on a Monday a 2-day cadence is
+    three days old from the weekend alone, which is the calendar, not a shortfall."""
+    slack = queue.get("slack", 0)
+    out = []
+    for x in queue.get("queued") or []:
+        age = x.get("age")
+        eff = age if age is not None else since_first
+        if eff is not None and eff >= BEHIND_FACTOR * (x.get("cadence") or 1) + slack:
+            out.append(x)
+    return out
+
+
+def book_breakdown(groups, queue):
+    allx = [x for gk in ("customers", "prospects") for x in groups[gk]] + \
+        [x for x in queue.get("queued", []) + queue.get("not_due", [])
+         if x.get("group") in ("customers", "prospects")]
+    byc = Counter(x["class"] for x in allx)
+    bits = [f"{byc[c]} {CLASS_LABEL[c]}" for c in CLASS_LABEL if byc.get(c)]
+    bits += [f"{n} {CLASS_LABEL.get(c, c)} (off)" for c, n in sorted((queue.get("off") or {}).items())]
+    return bits
 
 
 def plan(root, today, meeting_names=(), as_json=False):
-    groups, news, has_wl = build(root, today, meeting_names)
+    groups, news, has_wl, queue = build(root, today, meeting_names)
     window = cfg_int(root, "news_sweep_window_days")
     out = {"date": today.isoformat(), "planned_at": now().isoformat(timespec="seconds"),
            "window_days": window, "since": (today - timedelta(days=window)).isoformat(),
-           "newsletters": news, "groups": groups, "watchlist": has_wl,
+           "newsletters": news, "groups": groups, "queue": queue, "watchlist": has_wl,
            "content_lens": cfg(root, "news_sweep_content_lens"),
            "quiet_morning": cfg(root, "news_sweep_quiet_morning")}
     A.save_json(os.path.join(A.cache_dir(root), PLAN), out)
@@ -520,7 +756,8 @@ def plan(root, today, meeting_names=(), as_json=False):
         print(json.dumps(out, indent=1))
         return 0
     print(f"news sweep plan {today.isoformat()} — window {window} days "
-          f"(since {out['since']})")
+          f"(since {out['since']}); {queue['planned']} web search(es) planned, "
+          f"budget {queue['budget']}")
     if not has_wl:
         print("  no watchlist: no newsletter or theme sweep. Competitor, customer and prospect "
               "searches still run from their registries.")
@@ -536,18 +773,48 @@ def plan(root, today, meeting_names=(), as_json=False):
         print("\nNEWSLETTERS — off (news_sweep_newsletters: false)")
     for gk in GROUPS:
         items = groups[gk]
-        tiers = {t: sum(1 for x in items if x["tier"] == t) for t in ("daily", "rotation", "overdue")}
+        nd = sum(1 for x in items if x["tier"] == "daily")
+        nr = sum(1 for x in items if x["tier"] == "rotation")
+        nq = sum(1 for x in queue["queued"] if x["group"] == gk)
+        nn = sum(1 for x in queue["not_due"] if x["group"] == gk)
         head = f"\n{LABEL[gk].upper()} — {len(items)} to search"
-        if gk in ("customers", "prospects"):
-            head += f" ({tiers['daily']} daily, {tiers['rotation']} rotation" + \
-                    (f", {tiers['overdue']} overdue" if tiers["overdue"] else "") + ")"
+        bits = []
+        if nd:
+            bits.append(f"{nd} always (a meeting today, or a close or renewal inside "
+                        f"{IMMINENT_DAYS} days)")
+        if nr:
+            bits.append(f"{nr} due")
+        if nq:
+            bits.append(f"{nq} queued for a later run")
+        if nn:
+            bits.append(f"{nn} not yet due")
+        if bits:
+            head += " (" + "; ".join(bits) + ")"
         print(head)
-        if gk in LOOK_FOR:
+        if gk in LOOK_FOR and items:
             print(f"  look for: {LOOK_FOR[gk]}")
         for x in items:
             lens = f" [lens {x['lens']}]" if x.get("lens") in ("content", "both") else ""
             print(f"  {x['key']:<28} {x['name'][:40]:<40} {x['tier']:<8} {x['reason']}{lens}")
-    print("\nRecord what was done with --record; the keys above are what it expects back.")
+    print(f"\nBUDGET — {queue['budget']} web search(es) a run, all groups; {queue['hard']} "
+          f"always-searched, the rest the most overdue for their cadence.")
+    bits = book_breakdown(groups, queue)
+    if bits:
+        print("  book by relationship: " + ", ".join(bits))
+    need = queue["need_per_run"]
+    if need > queue["budget"]:
+        print(f"  at these cadences the book needs ~{need:g} searches a run; the budget is "
+              f"{queue['budget']}. Accounts will run late until news_sweep_budget rises or "
+              "news_sweep_cadence lengthens (or sets a class off).")
+    if queue["hard"] > queue["budget"]:
+        print(f"  the always-searched tier alone ({queue['hard']}) is over the budget: every "
+              "one of them is still planned.")
+    if queue["queued"]:
+        top = sorted(queue["queued"], key=lambda x: -x.get("score", 0))[:6]
+        print(f"  queued (due, beyond this run's budget — not a gap): {len(queue['queued'])}; "
+              "next up: " + ", ".join(x["name"] for x in top))
+    print("\nRecord what was done with --record; the keys above are what it expects back. "
+          "Queued items are not expected.")
     return 0
 
 
@@ -605,18 +872,27 @@ def coverage_line(run):
     gap_n = sum(len(v) for v in gaps.values())
     if gap_n:
         tail += f"; {gap_n} planned search(es) not done"
+    if run.get("queued"):
+        tail += f"; {run['queued']} due item(s) queued for later runs"
     return "News sweep: " + ", ".join(bits) + " — " + tail + "."
 
 
 def record(root, payload, today):
     data = load_record(root)
     pl = A.load_json(os.path.join(A.cache_dir(root), PLAN), {})
-    if pl.get("date") != today.isoformat():
-        groups, news, _ = build(root, today)
-        pl = {"date": today.isoformat(), "groups": groups, "newsletters": news}
+    if pl.get("date") != today.isoformat() or "queue" not in pl:
+        groups, news, _, queue = build(root, today)
+        pl = {"date": today.isoformat(), "groups": groups, "newsletters": news, "queue": queue}
+    queue = pl.get("queue") or {}
+    budget = int(queue.get("budget") or cfg_int(root, "news_sweep_budget"))
+    # Keys the book knows: planned, queued or not yet due. An extra search on one of these
+    # (a queued account the run had time for) is credited; an unknown key is a typo.
+    known = {gk: {x["key"] for x in pl["groups"].get(gk, [])} for gk in GROUPS}
+    for x in (queue.get("queued") or []) + (queue.get("not_due") or []):
+        known.setdefault(x.get("group"), set()).add(x["key"])
     searched = payload.get("searched") or {}
     nl_in = payload.get("newsletters") or {}
-    counts, gaps = {}, {}
+    counts, gaps, credit, extras, unknown = {}, {}, {}, [], []
     for gk in GROUPS:
         planned = pl["groups"].get(gk, [])
         done = set(searched.get(gk) or [])
@@ -624,12 +900,31 @@ def record(root, payload, today):
         missing = sorted(pk - done)
         if missing:
             gaps[gk] = missing
-        counts[gk] = {"planned": len(planned), "searched": len(done),
+        credit[gk] = done & pk
+        for k in sorted(done - pk):
+            (extras if k in known.get(gk, set()) else unknown).append((gk, k))
+        counts[gk] = {"planned": len(planned), "searched": len(done & pk),
                       "daily": sum(1 for x in planned if x["key"] in done and x["tier"] == "daily"),
                       "rotation": sum(1 for x in planned if x["key"] in done and
-                                      x["tier"] in ("rotation", "overdue")),
-                      "extra": len(done - pk)}
-        for k in done:
+                                      x["tier"] != "daily"),
+                      "extra": 0}
+    # A run claiming far more searches than any run can do did not do them. On 2026-12-09
+    # one folder recorded 554 prospects "searched" to clear its gaps, which then marked the
+    # whole book fresh. A few extras (a queued account the run had time for) are normal and
+    # credited; more than a whole budget's worth beyond the plan is not credible, and none
+    # of them are.
+    room = budget
+    warn = ""
+    if len(extras) > room:
+        warn = (f"{len(extras)} search(es) reported beyond the plan, more than a whole budget "
+                f"({budget}) — none of them were credited. Report only searches actually run.")
+    else:
+        for gk, k in extras:
+            credit[gk].add(k)
+            counts[gk]["extra"] += 1
+            counts[gk]["searched"] += 1
+    for gk in GROUPS:
+        for k in credit[gk]:
             data["last_searched"][f"{gk}:{k}"] = today.isoformat()
     news_planned = pl.get("newsletters") or {}
     nl = {"enabled": bool(news_planned.get("enabled", True)),
@@ -642,21 +937,29 @@ def record(root, payload, today):
     # "0 issues read" has to be said, not implied by an absent key.
     if nl["enabled"] and nl["query"] and not payload.get("newsletters"):
         gaps["newsletters"] = ["newsletter query not reported"]
+    queued_left = len({(x.get("group"), x["key"]) for x in queue.get("queued") or []}
+                      - {(gk, k) for gk in GROUPS for k in credit[gk]})
     run = {"date": today.isoformat(), "recorded_at": now().isoformat(timespec="seconds"),
            "newsletters": nl, "counts": counts, "gaps": gaps,
+           "budget": budget, "queued": queued_left,
            "searches_run": payload.get("searches_run") or {},
            "kept": payload.get("kept") or {},
            "signals_logged": payload.get("signals_logged") or []}
+    if warn or unknown:
+        run["warnings"] = ([warn] if warn else []) + \
+            ([f"{len(unknown)} key(s) not in the book: "
+              + ", ".join(f"{g}:{k}" for g, k in unknown[:6])] if unknown else [])
     # Watchlist rows swept: every newsletter source queried, every theme searched, every
     # folded Account/Prospect row whose account was searched.
     swept = set()
     if nl["enabled"] and nl["query"] and payload.get("newsletters"):
         swept |= {r["id"] for r in news_planned.get("rows") or []}
-    swept |= set(searched.get("themes") or [])
+    swept |= credit["themes"]
     for gk in ("customers", "prospects"):
-        done = set(searched.get(gk) or [])
-        for x in pl["groups"].get(gk, []):
-            if x["key"] in done:
+        items = pl["groups"].get(gk, []) + [x for x in queue.get("queued") or []
+                                             if x.get("group") == gk]
+        for x in items:
+            if x["key"] in credit[gk]:
                 swept |= {i for i in x["ids"] if str(i).startswith("WATCH")}
     run["watchlist_stamped"] = stamp_watchlist(root, swept, today)
     run["line"] = coverage_line(run)
@@ -667,6 +970,8 @@ def record(root, payload, today):
     print(run["line"])
     if run["watchlist_stamped"]:
         print(f"watchlist last_checked stamped on {run['watchlist_stamped']} row(s)")
+    for w in run.get("warnings", []):
+        print(f"WARNING: {w}")
     for gk, miss in gaps.items():
         print(f"GAP: {LABEL.get(gk, gk)} planned but not done: {', '.join(miss[:8])}"
               + (" …" if len(miss) > 8 else ""))
@@ -675,16 +980,21 @@ def record(root, payload, today):
 
 # ----------------------------------------------------------------------- status
 
-def overdue(root, today):
-    """Accounts in the customer and prospect books not searched in OVERDUE_DAYS, for
-    run_integrity --begin. Empty until the sweep has been recording a full week."""
+def behind_now(root, today):
     data = load_record(root)
     first = D(data.get("first_run"))
-    if not first or (today - first).days <= OVERDUE_DAYS:
+    groups, _, _, queue = build(root, today)
+    return groups, queue, behind(queue, (today - first).days if first else None), first
+
+
+def overdue(root, today):
+    """Accounts behind their search cadence (BEHIND_FACTOR x or more), for
+    run_integrity --begin. Empty until the sweep has recorded a run."""
+    data = load_record(root)
+    if not D(data.get("first_run")):
         return []
-    groups, _, _ = build(root, today)
-    return [f"{x['name']}" for gk in ("customers", "prospects") for x in groups[gk]
-            if x["tier"] == "overdue"]
+    _, _, b, _ = behind_now(root, today)
+    return [x["name"] for x in sorted(b, key=lambda x: -x.get("score", 0))]
 
 
 def latest(root):
@@ -694,18 +1004,32 @@ def latest(root):
 
 def status(root, today, as_json=False):
     last = latest(root)
-    od = overdue(root, today)
+    groups, queue, b, first = behind_now(root, today)
+    if not first:
+        b = []
     out = {"last_run": last.get("date") if last else None,
            "last_line": last.get("line") if last else None,
-           "overdue": od, "required": required(root)}
+           "budget": queue["budget"], "planned_today": queue["planned"],
+           "need_per_run": queue["need_per_run"], "queued": len(queue["queued"]),
+           "not_due": len(queue["not_due"]), "off": queue["off"],
+           "behind": [x["name"] for x in b], "required": required(root)}
     if as_json:
         print(json.dumps(out))
-    else:
-        print(f"last sweep: {out['last_run'] or 'never'}")
-        if last:
-            print(f"  {last['line']}")
-        print(f"overdue (not searched in {OVERDUE_DAYS}+ days): "
-              + (", ".join(od) if od else "none"))
+        return 0
+    print(f"last sweep: {out['last_run'] or 'never'}")
+    if last:
+        print(f"  {last['line']}")
+    print(f"budget {out['budget']} search(es) a run; today's plan {out['planned_today']}; "
+          f"the book needs ~{out['need_per_run']:g} a run at these cadences")
+    print(f"queued (due, beyond the budget): {out['queued']}; not yet due: {out['not_due']}"
+          + ("; off: " + ", ".join(f"{n} {CLASS_LABEL.get(c, c)}" for c, n in out["off"].items())
+             if out["off"] else ""))
+    print(f"behind their cadence ({BEHIND_FACTOR}x or more): "
+          + (", ".join(out["behind"][:12]) + (" …" if len(out["behind"]) > 12 else "")
+             if out["behind"] else "none"))
+    bits = book_breakdown(groups, queue)
+    if bits:
+        print("book by relationship: " + ", ".join(bits))
     return 0
 
 
@@ -726,6 +1050,13 @@ CONFIG_NOTES = {
     "news_sweep_prospects": "tiered | daily | off",
     "news_sweep_quiet_morning": "coverage_line | silent",
     "news_sweep_content_lens": "label | off",
+    "news_sweep_lead_statuses_excluded": "comma-separated lead statuses left out of the "
+                                         "prospect sweep",
+    "news_sweep_budget": "web searches per run, all groups; a meeting today and a close or "
+                         f"renewal inside {IMMINENT_DAYS} days are never left uncovered, the "
+                         "rest go most overdue first",
+    "news_sweep_cadence": "days between searches by relationship class; class=off leaves "
+                          "a class out",
 }
 
 
@@ -765,11 +1096,41 @@ def selftest():
     for k in keys:
         counts[slot_of(k, 5)] += 1
     if max(counts) - min(counts) > 40:
-        fails.append(f"rotation uneven: {counts}")
+        fails.append(f"tiebreak uneven: {counts}")
     if slot_of("acme", 5) != slot_of("acme", 5):
-        fails.append("rotation not stable")
+        fails.append("tiebreak not stable")
     if norm("Acme, Inc.") != norm("ACME Inc") or norm("The Acme Company") != "acme":
         fails.append(f"norm: {norm('Acme, Inc.')!r} {norm('The Acme Company')!r}")
+    t = date(2026, 12, 15)
+    for states, want in [
+            ([("working", t - timedelta(days=10), None)], "waiting"),
+            ([("working", t - timedelta(days=20), t - timedelta(days=5))], "engaged"),
+            ([("new", None, None)], "new"),
+            ([("", None, None), ("new", None, None)], "new"),
+            ([("working", t - timedelta(days=90), None)], "cold"),
+            ([("working", None, None)], "cold"),
+            ([("in sequence", None, None)], "waiting"),
+            ([("replied to sequence", None, None)], "engaged"),
+            ([("new", t - timedelta(days=200), t - timedelta(days=100))], "cold")]:
+        if lead_class(states, t) != want:
+            fails.append(f"lead_class {states!r} -> {lead_class(states, t)}, want {want}")
+    pk, qd = pick_budget([(1.0, 2, "p", "a"), (3.0, 1, "p", "b"), (2.0, 3, "c", "c")], 2)
+    if [x[3] for x in pk] != ["b", "c"] or [x[3] for x in qd] != ["a"]:
+        fails.append("pick_budget order")
+    if pick_budget([(1.0, 1, "p", "a")], -3) != ([], [(1.0, 1, "p", "a")]):
+        fails.append("pick_budget negative room")
+    c = parse_cadences("deal=5, new=off, bogus=x")
+    if c["deal"] != 5 or c["new"] is not None or c["cold"] != 30 or c["competitor"] != 2:
+        fails.append(f"parse_cadences {c}")
+    if parse_cadences("deal=7, engaged=7, customer=14, waiting=14, cold=30, new=45")["closing"] != 3:
+        fails.append("a 0.16 prototype cadence line must get the new classes' defaults")
+    q = {"queued": [{"age": 28, "cadence": 14}, {"age": 27, "cadence": 14},
+                    {"age": None, "cadence": 45}]}
+    if len(behind(q, 89)) != 1 or len(behind(q, 90)) != 2:
+        fails.append("behind threshold")
+    q = {"slack": 2, "queued": [{"age": 5, "cadence": 2}, {"age": 6, "cadence": 2}]}
+    if len(behind(q)) != 1:
+        fails.append("behind must allow the days with no brief")
     for f in fails:
         print("FAIL", f)
     print("selftest ok" if not fails else f"{len(fails)} failure(s)")

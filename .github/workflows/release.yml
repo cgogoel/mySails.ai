@@ -90,6 +90,13 @@ jobs:
           print(f"ok: {manifest['name']} v{manifest['version']}, {len(skills)} skills")
           PY
 
+      - name: Tests and script selftests
+        run: |
+          # A release must not ship a support layer whose own checks fail. tests/ builds
+          # throwaway folders from the repo's schemas; it reads no real folder or CRM.
+          python3 -m unittest discover -s tests -v
+          python3 .sales-system/scripts/market_sweep.py --selftest
+
       - name: Build .plugin
         run: |
           # Package only git-tracked files, so ignored working data can never be included.

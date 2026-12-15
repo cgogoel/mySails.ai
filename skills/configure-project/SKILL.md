@@ -888,10 +888,19 @@ Preflight without it — so say what it covers and confirm the keys rather than 
 skill prose, where they disappear the first time a scheduled prompt is rewritten:
 
 > Every morning the brief reads your newsletters (all Gmail categories — they live in
-> Promotions) and searches the news for every competitor, plus customers renewing within 90 days
-> and prospects closing within 60 days or among your 10 largest deals. Everyone else in your book
-> is searched once a week on a rotation. Items that only touch your content themes are shown,
-> labelled, for demand-gen. Change any of that?
+> Promotions) and runs up to 30 news searches. Accounts with a meeting that day, and deals or
+> renewals inside two weeks, are always covered. The rest of your book is searched on a cadence
+> that follows the relationship — competitors every 2 days, deals closing soon every 3, other
+> deals and leads who replied weekly, customers and leads you're waiting on every two weeks, cold
+> leads monthly, never-contacted leads every 45 days — most overdue first. Whatever doesn't fit a
+> morning waits for the next one; it is not a failure. Items that only touch your content themes
+> are shown, labelled, for demand-gen. Change any of that — the number of searches, a cadence, or
+> leaving a group (never-contacted leads, say) out?
+
+Use the user's answer for `news_sweep_budget` (how many searches a run their brief can carry) and
+`news_sweep_cadence`. A large lead book needs one of the two: ~400 never-contacted leads at 45 days
+is about 12 searches a run on its own. `market_sweep.py --plan` prints what the book needs at the
+chosen cadences, so run it once and read the figure back to the user before moving on.
 
 Write their answers — or the defaults — as flat keys under `### News sweep (daily brief)` in
 `config.md`:
@@ -911,6 +920,9 @@ Write their answers — or the defaults — as flat keys under `### News sweep (
 - news_sweep_prospect_top_n: 10
 - news_sweep_quiet_morning: coverage_line   # coverage_line | silent
 - news_sweep_content_lens: label   # label | off
+- news_sweep_lead_statuses_excluded: passed to partner   # comma-separated lead statuses left out of the prospect sweep
+- news_sweep_budget: 30   # web searches per run, all groups; a meeting today and a close or renewal inside 14 days are never left uncovered, the rest go most overdue first
+- news_sweep_cadence: competitor=2, closing=3, renewing=7, top_deal=3, past_close=3, deal=7, engaged=7, customer=14, waiting=14, cold=30, new=45   # days between searches by relationship class; class=off leaves a class out
 ```
 
 `python3 "$S/market_sweep.py" --add-config <project>` writes any of these that are missing, with
@@ -985,7 +997,7 @@ Common asks and where they land:
 | "Turn on renewals too" | Add to `enabled-modules.md`, `--init`, run Track 4 for that module only |
 | "My quota changed" | Track 6; supersede the old goal row, don't overwrite it |
 | "Change the follow-up window / cap" | Edit the rule row; the floors are on by default, so this is a number, not a switch |
-| "Less news in the brief" / "search my whole book daily" | The `news_sweep_*` keys in `config.md` — narrow a group (`off`, a shorter window, a smaller top-N) or widen it (`daily`). `news_sweep_required: false` turns the step off and is said in the Preflight line by its absence |
+| "Less news in the brief" / "search my whole book daily" / "the sweep never finishes" | The `news_sweep_*` keys in `config.md` — `news_sweep_budget` (searches a run), `news_sweep_cadence` (days between searches per relationship class; `new=off` drops never-contacted leads), a group `off`, a shorter window, or `daily` for a group. `market_sweep.py --status` says what the book needs a run at the current cadences. `news_sweep_required: false` turns the step off and is said in the Preflight line by its absence |
 | "We split by region now" / "we stopped splitting by division" / "use territories, not the CRM field" | `segment_split:` plus the follow-up in Track 4, step e |
 | "Just numbers on the forecast" / "no by-rep section" / "tables by region" | `forecast_layout: numbers_only`, `forecast_by_rep: notes_only`, `forecast_segment_tables: true` in `config.md`; the last needs `segment_field` (Track 4, step e) |
 | "Stop asking me with cards / start asking with cards" | `approval_style:` in `config.md` — `numbered` or `prompts`; one key, every skill reads it |

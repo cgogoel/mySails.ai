@@ -74,8 +74,8 @@ Required steps default to registries, mail, calendar, CRM (when the profile name
 clocks, the floor, the follow-up drafts and the news sweep; `preflight_required:` in config.md
 overrides the list for a folder that genuinely has no calendar or no CRM. The news sweep is not
 governed by that list but by its own key, `news_sweep_required:` (default `true`), so an override
-written before the sweep was a step cannot drop it by omission. `--begin` also trips when any
-customer or prospect has not been searched in more than 7 days.
+written before the sweep was a step cannot drop it by omission. `--begin` also trips when an
+account is twice its search cadence behind — the sweep's budget is too small for the book (Step 6).
 
 ## Before anything else
 
@@ -887,8 +887,10 @@ python3 "$S/market_sweep.py" --record <project> --json <payload.json>         # 
 ```
 
 Pass every account with a meeting today as `--meeting` (the plan also finds meetings the calendar
-ingest cached). `--plan` prints the newsletter query and, per group, every account or row due today
-with its key and why it is due. `--record` takes back what was actually done, keyed the same way:
+ingest cached). `--plan` prints the newsletter query and, per group, every account or row planned
+today with its key and why it is planned — never more than `news_sweep_budget` web searches (default
+30), apart from the always-searched items below. `--record` takes back what was actually done, keyed
+the same way:
 
 ```json
 {"newsletters": {"issues_read": 3, "senders": ["news@fedscoop.com"], "kept": 1},
@@ -902,9 +904,12 @@ with its key and why it is due. `--record` takes back what was actually done, ke
 It advances the last-searched date per account, stamps `last_checked` on every watchlist row
 swept — whether or not it produced anything — and prints the **coverage line** the section ends
 with. A planned item left out of `searched` is a gap: recorded, printed as `GAP:`, and a failed
-Preflight. A search that genuinely could not run (no web search tool) is
-`run_integrity.py --skip --step market_sweep --reason "…"`, which is also a failed Preflight —
-the honest result. Never shorten the plan to fit time.
+Preflight. **A queued item is not a gap** — the plan lists it as due but beyond today's budget, and
+`--record` does not expect it back; it comes first on a later run. A search that genuinely could not
+run (no web search tool) is `run_integrity.py --skip --step market_sweep --reason "…"`, which is
+also a failed Preflight — the honest result. Never shorten the plan to fit time, and never report a
+search that was not run: `--record` refuses to credit more than a whole budget's worth of searches
+beyond the plan, and says so in the Preflight line.
 
 ### Newsletters — their own query, every Gmail category
 
@@ -926,27 +931,64 @@ collides with a weekly publication schedule:
   already in `03-Market/signals` it is not news and it gets no line — including when this is the
   first time you personally saw it.
 
-### Searches — four groups, a daily tier and a weekly rotation
+### Searches — four groups, one budget, a cadence per relationship
 
 Each group is searched over the last `news_sweep_window_days` (default 3) with news queries on the
 name plus the terms `--plan` suggests, through the market-tracking precision filter: a result must
 be *about* the named organisation, not merely mention it.
 
-| Group | From | Searched every run | Rotated (each covered at least weekly) |
-|---|---|---|---|
-| Competitors | every row of `04-Competitors/competitors` | all of them | — |
-| Customers | accounts with an active contract in `08-Renewals/renewals` | renewal within `news_sweep_customer_renewal_days` (90); a meeting today | everyone else |
-| Prospects | accounts on open opportunities (not stages the profile excludes, e.g. `Pursuit`; not renewals; not partner accounts in `11-Partners`) and on leads not disqualified | closing within `news_sweep_prospect_close_days` (60); top `news_sweep_prospect_top_n` (10) by amount; a meeting today | everyone else |
-| Market themes | enabled watchlist rows of kind Theme, Regulation, Technology, Publication, Person or Event (and web `Feed` rows) with cadence Daily or Weekly | all of them | — |
+| Group | From |
+|---|---|
+| Competitors | every row of `04-Competitors/competitors` |
+| Customers | accounts with an active contract in `08-Renewals/renewals` |
+| Prospects | accounts on open opportunities (not stages the profile excludes, e.g. `Pursuit`; not renewals; not partner accounts in `11-Partners`) and on leads not disqualified and not in a status listed in `news_sweep_lead_statuses_excluded` (default `passed to partner`) |
+| Market themes | enabled watchlist rows of kind Theme, Regulation, Technology, Publication, Person or Event (and web `Feed` rows) with cadence Daily or Weekly |
 
-Watchlist rows of kind `Account` or `Prospect` fold into the customer or prospect group; one with
-cadence Daily puts that account in the daily tier.
+Watchlist rows of kind `Account` or `Prospect` fold into the customer or prospect group; the row's
+own cadence (Daily 1 day, Weekly 7, Monthly 30) applies when it is shorter than the account's.
 
-**The rotation** assigns each account to one of the brief's weekdays by a stable hash of its
-normalised name — one account with three deals and two leads is one search, on one day — so the
-whole book is covered every week at about a fifth of the daily cost. An account that moves into
-the daily tier leaves the rotation that day. An account not searched in more than 7 days (a
-missed run, a holiday) comes back as `overdue` in the next plan, and `--begin` names it.
+**Every item has a cadence** — how many days may pass between searches — set by what the folder
+knows about the relationship, in `news_sweep_cadence`:
+
+| Class | Who | Default cadence |
+|---|---|---|
+| `competitor` | every competitor | 2 days |
+| `closing` | a deal closing within `news_sweep_prospect_close_days` (60) | 3 |
+| `top_deal` | one of the top `news_sweep_prospect_top_n` (10) deals by amount | 3 |
+| `past_close` | a deal whose close date has already passed — usually a stale date | 3 |
+| `renewing` | a contract renewing within `news_sweep_customer_renewal_days` (90) | 7 |
+| `deal` | any other open deal | 7 |
+| `engaged` | a lead-only company that replied within 60 days, or a lead in Engaged, Qualified or Replied to Sequence | 7 |
+| `customer` | any other active contract | 14 |
+| `waiting` | reached within 45 days (or a sequence running), no reply | 14 |
+| `cold` | reached once, gone quiet | 30 |
+| `new` | never contacted — no outbound on any lead there, every lead New | 45 |
+| themes | a watchlist theme row | its row: Daily 1, Weekly 7 |
+
+The lead classes read the lead registry's own `last_outbound_date` and `last_inbound_date`, which
+Step 3's `activity_sync.py --lead-touch` writes. Any class can be set `off` (`new=off` leaves
+never-contacted leads out of the sweep entirely); a class left out of the line keeps its default.
+
+**Always searched, budget or not:** an account with a meeting today, and an account whose close
+date or renewal is within 14 days once its last search is `news_sweep_window_days` old. Every search
+already looks back that window, so this is continuous coverage of an imminent deal without
+re-reading the same three days every morning; with spare budget they are searched sooner.
+
+**Everything else is budgeted.** An item searched more recently than its cadence is *not due*. Every
+due item is scored — days since last searched ÷ cadence, weighted by class (deals and replied leads
+above never-contacted ones) — and the plan takes the highest scores until the run reaches
+`news_sweep_budget` web searches in all. The rest are **queued**: due, beyond today's budget, listed
+with the next few names, and not gaps. A queued item's score keeps rising, so it comes first on a
+later run, and an account that moves into the always-searched tier (a meeting today) leaves the
+rotation that day. An account never searched counts from the sweep's first run.
+
+`--plan` also prints the book by relationship and, when it applies, *"at these cadences the book
+needs ~N searches a run; the budget is B"* — the honest version of "the book is bigger than the
+budget", with the levers named. `--begin` raises the tripwire **"N account(s) behind their search
+cadence (2x or more; the budget is too small for the book …)"** only for queued accounts at twice
+their cadence (plus the days a week with no brief) — a real shortfall, not a busy morning. When it
+fires, offer the user the choice: a bigger `news_sweep_budget`, a longer cadence for a large class
+(`new=90`, `cold=60`), or a class `off`. Do not change it for them.
 
 What to look for:
 
@@ -954,9 +996,9 @@ What to look for:
 - **Customers** — breaches, leadership changes, budget cuts, reorganisations, new mobile programmes.
 - **Prospects** — the same, plus RFPs/RFIs and contract awards.
 
-`news_sweep_customers` / `news_sweep_prospects` take `tiered` (default), `daily` (everyone every
-run) or `off`; `news_sweep_competitors` `all` or `off`; `news_sweep_market_themes` `true` or
-`false`.
+`news_sweep_customers` / `news_sweep_prospects` take `tiered` (default), `daily` (a 1-day cadence
+for everyone in the group — still within the budget) or `off`; `news_sweep_competitors` `all` or
+`off`; `news_sweep_market_themes` `true` or `false`.
 
 ### The bar
 
@@ -1005,8 +1047,12 @@ The brief **always** has a `## Market and news` section. Sub-groups in this orde
 empty sub-group is not printed; it collapses into the coverage line, which closes the section
 every time and is `--record`'s line verbatim:
 
-> News sweep: 4 newsletter issue(s) read, 6 competitors searched, 9 customers searched (2 daily,
-> 7 rotated), 21 prospects searched (11 daily, 10 rotated), 3 market themes searched — nothing passed.
+> News sweep: 4 newsletter issue(s) read, 6 competitors searched, 5 customers searched (1 daily,
+> 4 rotated), 16 prospects searched (3 daily, 13 rotated), 3 market themes searched — nothing
+> passed; 41 due item(s) queued for later runs.
+
+("Daily" is the always-searched tier; "rotated" is the budget. The queued count is information, not
+a failure.)
 
 On a quiet morning that line *is* the section. A silent section cannot be told apart from a broken
 one; one line makes a failure visible on day one. (`news_sweep_quiet_morning: silent` drops the

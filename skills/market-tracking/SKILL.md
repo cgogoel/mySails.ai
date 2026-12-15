@@ -268,18 +268,22 @@ draft in a register the user would actually send. Never let this category run on
 
 The daily brief's news sweep (daily-brief Step 6, `market_sweep.py`) is a **consumer** of this
 module: it reads the watchlist and logs to `03-Market/signals` through the guard, in four groups —
-every competitor every run; customers with an active contract and prospects on open deals and
-live leads, each in a daily tier (renewal or close inside the window, top deals, a meeting today)
-plus a weekday rotation that covers everyone at least weekly; and the Daily and Weekly theme rows.
-It reads newsletters with its own `from:(…)` query across every Gmail category, and stamps
-`last_checked` on every row it sweeps.
+competitors; customers with an active contract; prospects on open deals and live leads; and the
+Daily and Weekly theme rows. Each run searches at most `news_sweep_budget` items: a meeting today
+and closes or renewals inside 14 days always, then whatever is most overdue for its **cadence** —
+days between searches set by the relationship (a deal closing soon every 3 days, a customer every
+14, a never-contacted lead every 45; `news_sweep_cadence` in config.md, any class `off`). Due items
+beyond the budget are queued for later runs. It reads newsletters with its own `from:(…)` query
+across every Gmail category, and stamps `last_checked` on every row it sweeps.
 
 So the weekly sweep here does **not** re-search an account the daily covered this week. Before
 searching, read `.sales-system/cache/market-sweep.json` — `last_searched` holds
 `<group>:<account key>` → date — and skip any account or competitor searched in the last 7 days;
 search only what the daily does not cover (Monthly and Quarterly rows, general market movement,
-the content lens where the daily leaves it off). `python3 "$S/market_sweep.py" --status <project>`
-names anything overdue. A newsletter the daily already read is not re-read for the weekly; work
+the content lens where the daily leaves it off). An account in a long-cadence class (cold or
+never-contacted leads) may not have been searched for weeks, and that is by design — the weekly
+does not backfill it. `python3 "$S/market_sweep.py" --status <project>` shows the budget, the
+queue and any account behind its cadence. A newsletter the daily already read is not re-read for the weekly; work
 from the signals it logged.
 
 ### Scheduling

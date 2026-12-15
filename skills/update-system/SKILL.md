@@ -109,8 +109,9 @@ schema columns reach registries that already exist.
 It also adds any **config key a release introduced with a default** that the folder's
 `00-Config/config.md` lacks — today the `news_sweep_*` keys and the `forecast_*` page keys — under
 its own heading, and says which in its `config:` line. It never rewrites a key that is there. Repeat that line to the user:
-"Your daily brief's news sweep is now a required step; I added its twelve settings to config.md
-with the defaults — every competitor daily, customers and prospects on a weekly rotation." A
+"Your daily brief's news sweep is a required step; I added its missing settings to config.md
+with the defaults — up to 30 searches a run, meetings and closes or renewals inside two weeks
+always covered, the rest of the book on a cadence that follows the relationship." A
 default that lives only in skill prose disappears the first time a scheduled prompt is
 rewritten, which is how one folder's news section went missing for three weeks; a key in
 `config.md` survives that, and the user can see it. `--check` reports missing keys even when the

@@ -6,6 +6,56 @@ gained — and, more importantly, what quietly means something different now.
 
 The format is one `## YYYY-MM-DD` heading per template version, matching `VERSION.json`.
 
+## 2026-12-15
+
+Scripts, skills and the release workflow. Plugin `0.18.0`; `requires_template` moves to
+**2026-12-15**, because the daily brief's Step 6 now relies on the sweep queuing what it cannot
+reach instead of failing on it. Run `update-system` — it adds up to three `news_sweep_*` keys to
+your `config.md` — and in a split setup, run it with the device-copy steps.
+
+**The daily brief's news sweep has a bounded size and stops failing on a large book.** Raised from
+one folder with 548 prospect accounts, 391 of them never-contacted leads. Under 0.16 every account
+was searched daily, on a weekday hash rotation, or as `overdue` after 7 days; whatever a run did not
+reach became overdue and joined the next plan, so the plan grew with the backlog — 300+ searches
+against a realistic 30–40 — every unsearched item was a GAP, and the brief reported FAILED every
+morning with a message that said only that the book was bigger than the budget.
+
+- **One budget: `news_sweep_budget`** (default 30) web searches a run, all four groups.
+- **A cadence per relationship: `news_sweep_cadence`.** Days between searches, by what the folder
+  already knows: `competitor=2, closing=3, top_deal=3, past_close=3, renewing=7, deal=7,
+  engaged=7, customer=14, waiting=14, cold=30, new=45`. The lead classes read the lead registry's
+  `last_outbound_date` / `last_inbound_date` (written by `activity_sync.py --lead-touch`): a reply
+  within 60 days or a status of Engaged, Qualified or Replied to Sequence is `engaged`; an outbound
+  within 45 days or In Sequence is `waiting`; never an outbound and every lead New is `new`;
+  everything else `cold`. Any class can be `off` (`new=off`). Weekly watchlist themes are now
+  searched weekly rather than every run.
+- **Always covered, budget or not:** an account with a meeting today, and a close or renewal
+  inside 14 days once its last search is `news_sweep_window_days` old — continuous coverage
+  without re-reading the same window daily. Searching these every run let a quarter-end cluster
+  of 25 closes take the whole budget for two weeks in simulation.
+- **Queued, not gaps.** Due items beyond the budget are listed in the plan's `queue` (a top-level
+  key of `market-sweep-plan.json`, not inside `groups`) and are never expected back by `--record`.
+  They come first on a later run. The coverage line says how many were queued.
+- **A close date already past** is its own class on a 3-day cadence instead of daily — stale close
+  dates are common.
+- **`--plan` says what the book needs** a run at the configured cadences against the budget, and
+  breaks the book down by relationship.
+- **The `--begin` tripwire measures real lag.** "N account(s) behind their search cadence (2x or
+  more; the budget is too small for the book …)" replaces "N accounts not searched in 7+ days", and
+  allows for the days with no brief. `--status` shows the budget, the queue and who is behind.
+- **`--record` no longer credits a bulk claim.** More than a whole budget's worth of searches
+  beyond the plan is refused with a warning in the Preflight line; a few honest extras (a queued
+  account the run had time for) are credited. One folder's 9 December record marked 554 prospects
+  "searched", which made the whole book look fresh.
+- **`news_sweep_lead_statuses_excluded`** (default `passed to partner`) leaves lead statuses out of
+  the prospect sweep — upstreamed from a local edit in the same folder.
+- Removed: the weekday rotation, the `overdue` tier, `tier_of()` and `OVERDUE_DAYS`.
+- **If your folder ran the 15 December prototype:** your `news_sweep_budget` line now means the
+  whole run, not "rotation searches beyond the daily tier" — fix the comment beside it if it says
+  the latter. Your `news_sweep_cadence` line keeps working; classes it does not name take their
+  defaults.
+- The release workflow now runs `tests/` and the sweep's selftest before packaging.
+
 ## 2026-11-24
 
 Scripts, schemas, skills and `CONVENTIONS.md`. Plugin `0.17.0`; `requires_template` moves to
